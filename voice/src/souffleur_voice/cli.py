@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import contextlib
 import logging
+import os
 from pathlib import Path
 
 from souffleur_voice.asr import PARAKEET as DEFAULT_MODEL
@@ -18,6 +19,13 @@ def main() -> None:
     serve.add_argument("--device", help="microphone name (or part of it); default: system")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=DEFAULT_PORT)
+    serve.add_argument(
+        "--parent-pid",
+        type=int,
+        default=int(os.environ.get("SOUFFLEUR_PARENT_PID") or 0) or None,
+        help="stop when this process is gone (the plugin passes Obsidian's, "
+        "as SOUFFLEUR_PARENT_PID)",
+    )
 
     sub.add_parser("devices", help="list microphones")
 
@@ -83,8 +91,15 @@ def main() -> None:
                         server,
                         getattr(args, "host", "127.0.0.1"),
                         getattr(args, "port", DEFAULT_PORT),
+                        # `souffleur-voice` without "serve" has no --parent-pid.
+                        getattr(args, "parent_pid", None)
+                        or int(os.environ.get("SOUFFLEUR_PARENT_PID") or 0)
+                        or None,
                     )
                 )
+            # Exit now, also if a model download thread is still busy.
+            logging.shutdown()
+            os._exit(0)
 
 
 if __name__ == "__main__":

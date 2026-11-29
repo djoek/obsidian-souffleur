@@ -93,6 +93,10 @@ export default class SouffleurPlugin extends Plugin {
       if (e.key === "Escape" && this.views().length) this.dispatch("pause", "key");
     });
 
+    // Quitting Obsidian doesn't always unload plugins: stop the voice
+    // process when the window goes, too.
+    this.registerDomEvent(window, "beforeunload", () => this.stopVoice());
+
     this.app.workspace.onLayoutReady(() => {
       this.applyVoice();
       void this.syncMidi();
@@ -262,15 +266,23 @@ export default class SouffleurPlugin extends Plugin {
   private stopVoice(): void {
     this.voice?.close();
     this.voice = null;
-    if (this.proc?.pid) {
-      // Negative pid = the whole process group: the shell, uv and Python.
-      try {
-        process.kill(-this.proc.pid, "SIGTERM");
-      } catch {
-        /* already gone */
-      }
-    }
+    const pid = this.proc?.pid;
     this.proc = null;
+    if (!pid) return;
+    // Negative pid = the whole process group: the shell, uv and Python.
+    const signal = (sig: NodeJS.Signals | 0): boolean => {
+      try {
+        process.kill(-pid, sig);
+        return true;
+      } catch {
+        return false; // already gone
+      }
+    };
+    if (!signal("SIGTERM")) return;
+    // Still there after 3 s (busy loading a model, say): force it.
+    window.setTimeout(() => {
+      if (signal(0)) signal("SIGKILL");
+    }, 3000);
   }
 
   /** Apps started from the Dock get a minimal PATH; add the usual homes. */
@@ -301,7 +313,10 @@ export default class SouffleurPlugin extends Plugin {
   }
 
   private startProcess(command: string): void {
-    const proc = spawn(command, { shell: true, detached: true, env: this.shellEnv() });
+    // SOUFFLEUR_PARENT_PID: the voice process stops by itself once Obsidian
+    // is gone, also when Obsidian quits without unloading plugins, or crashes.
+    const env = this.shellEnv({ SOUFFLEUR_PARENT_PID: String(process.pid) });
+    const proc = spawn(command, { shell: true, detached: true, env });
     this.proc = proc;
     let tail = "";
     const log = (chunk: Buffer) => {

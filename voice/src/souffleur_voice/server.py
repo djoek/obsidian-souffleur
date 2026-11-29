@@ -17,6 +17,7 @@ Plugin → server
   {"type": "directions", "phrases": [...]}        spoken directions to listen for
   {"type": "learn", "on": bool}                   learn a direction: the next thing you say
                                                   after a pause, answered with "learned"
+  {"type": "quit"}                                stop this process (a newer one takes over)
   {"type": "said", "section": n, "from": a, "to": b}
                                                   how what you said differs from words a..b
 
@@ -39,14 +40,16 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, WebSocketException
 
 from souffleur_voice.aligner import Aligner
 from souffleur_voice.asr import Recognizer
@@ -61,6 +64,7 @@ log = logging.getLogger("souffleur_voice")
 TICK = 0.25  # seconds between recognition steps
 QUIET_RMS = 0.01  # below this a tick counts as silence (learn mode)
 LEARN_QUIET_TICKS = 3  # this much silence after you spoke ends learning
+PARENT_CHECK = 2.0  # seconds between checks that Obsidian is still running
 
 
 class VoiceServer:
@@ -104,6 +108,8 @@ class VoiceServer:
         self.spoken: list[str] = []
         self.learning = False
         self.quiet_ticks = 0
+        # Set to stop the process: a "quit" message, or Obsidian is gone.
+        self.stopping = asyncio.Event()
         # One thread for all model work.
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asr")
 
@@ -354,6 +360,9 @@ class VoiceServer:
                 phrases = [str(p) for p in msg.get("phrases") or [] if str(p).strip()]
                 self.directions.set_phrases(phrases)
                 log.info("Directions: %s", ", ".join(phrases) or "none")
+            case "quit":
+                log.info("Asked to quit (a newer voice process is starting)")
+                self.stopping.set()
             case "learn":
                 self.learning = bool(msg.get("on", True))
                 self.quiet_ticks = 0
@@ -410,7 +419,68 @@ class VoiceServer:
             await self.run_in_worker(self.recognizer.reset)
 
 
-async def serve_forever(server: VoiceServer, host: str, port: int) -> None:
+def alive(pid: int) -> bool:
+    """Does process `pid` exist? (Signal 0 checks without sending anything.)"""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # exists, owned by someone else
+    return True
+
+
+async def watch_parent(server: VoiceServer, pid: int) -> None:
+    """Stop when the process that started us (Obsidian) is gone, also when it
+    quit without stopping us, or crashed."""
+    while not server.stopping.is_set():
+        await asyncio.sleep(PARENT_CHECK)
+        if not alive(pid):
+            log.info("Obsidian (process %d) is gone: stopping", pid)
+            server.stopping.set()
+
+
+async def replace_old(host: str, port: int, wait: float = 5.0) -> bool:
+    """If an older souffleur-voice holds the port, ask it to quit and wait
+    until the port is free. Anything else on the port is left alone.
+    Returns True if one was replaced."""
+    url = f"ws://{host}:{port}"
+    try:
+        async with connect(url, open_timeout=1) as ws:
+            first = json.loads(await asyncio.wait_for(ws.recv(), timeout=1))
+            if not isinstance(first, dict) or first.get("type") != "status":
+                return False  # not ours
+            await ws.send(json.dumps({"type": "quit"}))
+    except (OSError, TimeoutError, WebSocketException, ValueError):
+        return False  # nothing there, or not ours
+    deadline = asyncio.get_running_loop().time() + wait
+    while asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.2)
+        try:
+            async with connect(url, open_timeout=0.5):
+                pass
+        except (OSError, TimeoutError):
+            log.info("Replaced an older voice process on %s", url)
+            return True
+        except WebSocketException:
+            continue  # something answers, but oddly: keep waiting
+    log.warning("The older voice process on %s didn't stop", url)
+    return True
+
+
+async def serve_forever(
+    server: VoiceServer, host: str, port: int, parent_pid: int | None = None
+) -> None:
+    await replace_old(host, port)
     async with serve(server.handle, host, port):
         log.info("Waiting for the prompter on ws://%s:%d", host, port)
-        await asyncio.gather(server.start(), server.listen())
+        tasks = [asyncio.create_task(server.start()), asyncio.create_task(server.listen())]
+        if parent_pid:
+            tasks.append(asyncio.create_task(watch_parent(server, parent_pid)))
+        await server.stopping.wait()
+        for t in tasks:
+            t.cancel()
+        if server.mic:
+            server.mic.close()
+        # A model download may still be running in the worker: don't wait for it.
+        server.worker.shutdown(wait=False, cancel_futures=True)

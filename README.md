@@ -401,6 +401,12 @@ speech recognition on Apple Silicon. Nothing leaves your Mac.
 3. Allow microphone access when macOS asks.
 4. Choose your **Microphone**, and open the prompter.
 
+The process stops by itself when Obsidian is gone (it checks every 2 s, so
+also after a crash or a quit that skipped unloading plugins). A newly started
+process asks an older one on the same port to quit and takes over, so a
+leftover process can't block it or keep running old code. Something else on
+the port is left alone.
+
 While you speak, three things show where you are, without pinning you to one
 word (the recognition is a moment behind; you track the exact word yourself):
 
