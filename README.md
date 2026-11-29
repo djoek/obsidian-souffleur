@@ -164,8 +164,10 @@ change the speed for this session only.
 A dot in the top right corner (as you read it, also when mirrored) shows the
 state at a glance, like a camera's tally light:
 
-- **red:** going: auto-scrolling, or listening in voice mode
-- **grey ring:** paused
+- **red:** going
+- **red ring:** following your voice, waiting for you (after a silence, or at
+  the start of a section); it goes on when it hears the script
+- **grey ring:** paused by you
 - **amber:** voice tracking is on but not ready yet (starting, loading the
   model, or not connected)
 
@@ -387,6 +389,16 @@ word (the recognition is a moment behind; you track the exact word yourself):
   the spotlight (for example 90% white, `#e6e6e6`) so the spotlight stands out.
 
 All under *Colours* and *Reading aids*.
+
+**How it follows you.** The text scrolls at your speed (words per minute),
+and your voice steers it: when you're ahead of the text it speeds up, when
+you're behind it slows down (*Steering*: gentle, medium or firm). If you skip
+or repeat a few lines, it glides to where you are. When you're silent for a
+moment (*Wait after silence*, 1.5 s), it holds still, so it doesn't run away;
+as soon as you speak the script again it goes on. At the end of a section it
+moves to the next one and waits for its first words, so the last word of a
+section doesn't need to be recognised. **Space** (or Esc, or a pedal) is a
+real pause: talking off-camera doesn't resume it.
 
 The status bar shows a level meter and the last words heard, so you can see
 that it works.

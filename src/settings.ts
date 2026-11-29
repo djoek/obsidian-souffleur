@@ -4,6 +4,7 @@ import type { Binding } from "./inputs";
 export type Rotation = 0 | 90 | 180 | 270;
 export type MarginSide = "before" | "after" | "off";
 export type SpotlightStyle = "underline" | "colour";
+export type Steering = "gentle" | "medium" | "firm";
 
 export interface PrompterSettings {
   // Typography
@@ -52,6 +53,8 @@ export interface PrompterSettings {
   headingPause: number; // seconds
   speakHeadings: boolean; // headings are read aloud (else they're labels)
   stopAtSection: boolean;
+  silenceHold: number; // voice: seconds of silence before the text holds still; 0 = never
+  steering: Steering; // voice: how strongly your voice adjusts the scrolling speed
   runsToKeep: number; // voice: how many run times to note per section; 0 = none
   noteSaid: boolean; // voice: note where what you said differs from the script
   countdown: number; // seconds of 3-2-1 before Play; 0 = none
@@ -126,6 +129,8 @@ export const DEFAULT_SETTINGS: PrompterSettings = {
   headingPause: 1,
   speakHeadings: false,
   stopAtSection: true,
+  silenceHold: 1.5,
+  steering: "medium",
   runsToKeep: 1,
   noteSaid: false,
   countdown: 3,

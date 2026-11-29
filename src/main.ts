@@ -7,6 +7,7 @@ import {
   migrateSettings,
   type MarginSide,
   type SpotlightStyle,
+  type Steering,
   type PrompterSettings,
   type Rotation,
 } from "./settings";
@@ -686,7 +687,7 @@ export class SouffleurSettingTab extends PluginSettingTab {
     toggle(
       "Status light",
       "showLight",
-      "A dot top right, like a camera's tally light: red while going, a grey ring when paused, amber while voice tracking isn't ready yet.",
+      "A dot top right, like a camera's tally light: red while going, a red ring while waiting for you (voice), a grey ring when paused, amber while voice tracking isn't ready yet.",
     );
     toggle("Show status bar", "showHud", "Toggle in the prompter with H.");
     toggle(
@@ -801,10 +802,21 @@ export class SouffleurSettingTab extends PluginSettingTab {
     );
     slider("Pause at heading", "headingPause", 0, 5, 0.25, "Seconds the heading holds on the eye line.");
     only("speed", slider("Countdown before Play", "countdown", 0, 5, 1, "Seconds of 3-2-1 on screen. 0: start at once."));
-    only("speed", slider("Smooth start", "smoothStart", 0, 3, 0.25, "Seconds to ease up to speed after Play. 0: full speed at once."));
+    slider(
+      "Smooth start",
+      "smoothStart",
+      0,
+      3,
+      0.25,
+      "Seconds to ease up to speed after Play, and in voice mode after each wait. 0: full speed at once.",
+    );
     only(
       "speed",
-      toggle("Stop at section break", "stopAtSection", "At a --- line, jump to the next section's start and pause. Space goes on."),
+      toggle(
+        "Stop at section break",
+        "stopAtSection",
+        "At a --- line, jump to the next section's start and pause. Space goes on. (Following your voice, the next section always waits for your first words.)",
+      ),
     );
     more("Speed per block type", () => {
       slider("Heading speed ×", "headingSpeed", 0.25, 4, 0.05);
@@ -815,7 +827,7 @@ export class SouffleurSettingTab extends PluginSettingTab {
 
     sub(
       "Following your voice",
-      "A small local process listens to your microphone, recognises speech with Parakeet v3 and moves the prompter to the word you are saying. Needs uv and an Apple Silicon Mac. Space pauses and resumes listening.",
+      "The text scrolls at your speed, and your voice steers it: faster when you're ahead, slower when you're behind. When you're silent it waits; each section waits for its first words. Space is a real pause: talking doesn't resume it. Needs uv and an Apple Silicon Mac (Parakeet v3, locally).",
     );
     // Model download: a <progress> bar that updates while this tab is open.
     const model = only("voice", new Setting(parent).setName("Speech model"));
@@ -891,6 +903,30 @@ export class SouffleurSettingTab extends PluginSettingTab {
             new Notice("Voice matching reset");
           }),
         ),
+    );
+
+    only(
+      "voice",
+      new Setting(parent)
+        .setName("Steering")
+        .setDesc("How strongly your voice adjusts the speed. Gentle: 0.8–1.25× your speed; medium: 0.6–1.6×; firm: 0.4–2.2×.")
+        .addDropdown((d) =>
+          d
+            .addOptions({ gentle: "Gentle", medium: "Medium", firm: "Firm" })
+            .setValue(s.steering)
+            .onChange((v) => set({ steering: v as Steering })),
+        ),
+    );
+    only(
+      "voice",
+      slider(
+        "Wait after silence",
+        "silenceHold",
+        0,
+        5,
+        0.25,
+        "Seconds of silence before the text holds still, so it doesn't run away from you. Near a section's end, the silence ends the section. 0: never.",
+      ),
     );
 
     sub("While you speak");

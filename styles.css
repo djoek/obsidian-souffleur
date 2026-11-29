@@ -320,8 +320,9 @@ progress.sf-download {
   transition: background 0.2s, border-color 0.2s;
 }
 .sf-light[data-state="on"] { background: #ff2d2d; box-shadow: 0 0 calc(var(--d) * 0.6) #ff2d2d80; }
+.sf-light[data-state="hold"] { border: calc(var(--d) * 0.18) solid #ff2d2d; }
 .sf-light[data-state="paused"] { border: calc(var(--d) * 0.14) solid #8a8a8a; }
-.sf-light[data-state="waiting"] { background: #ffb020; }
+.sf-light[data-state="standby"] { background: #ffb020; }
 [hidden].sf-light { display: none; }
 
 /* Settings page */

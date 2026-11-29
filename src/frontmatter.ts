@@ -28,6 +28,7 @@ const CHOICES: Partial<Record<keyof PrompterSettings, readonly unknown[]>> = {
   textAlign: ["left", "center"],
   marginNotes: ["before", "after", "off"],
   spotlightStyle: ["underline", "colour"],
+  steering: ["gentle", "medium", "firm"],
 };
 
 // Language names (English, Dutch, native) for the languages the speech models

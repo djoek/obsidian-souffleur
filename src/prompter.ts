@@ -37,8 +37,20 @@ const JUMP_MS = 450;
  * requestAnimationFrame callbacks; the timer keeps the prompter moving.
  */
 const FRAME_FALLBACK_MS = 50;
-/** Voice mode: seconds to close ~63% of the gap to the spoken word. */
-const FOLLOW_TAU = 0.35;
+/**
+ * Voice mode steers the auto-scroll: the gap to the last heard word, in lines,
+ * sets a speed factor (gain per line, within limits); the factor changes
+ * smoothly (STEER_TAU). A gap of more than GLIDE_LINES glides there directly.
+ */
+const STEERING = {
+  gentle: { gain: 0.15, min: 0.8, max: 1.25 },
+  medium: { gain: 0.3, min: 0.6, max: 1.6 },
+  firm: { gain: 0.6, min: 0.4, max: 2.2 },
+} as const;
+const STEER_TAU = 0.6;
+const GLIDE_LINES = 3;
+/** Voice: the section can end once you're within this many words of its end. */
+const END_WORDS = 12;
 /** Microphone level (RMS) above which we count it as sound: about -40 dBFS,
  * above a quiet room's noise, below speech. */
 const SOUND_RMS = 0.01;
@@ -118,9 +130,14 @@ export class Prompter {
 
   /** The word each section starts at. */
   private sectionStarts: number[] = [];
-  /** Voice mode: the current read-through of a section. */
-  /** `word`: the first word heard in this read-through. */
-  private run = { section: -1, start: 0, word: 0, done: false };
+  /** Voice mode: the current read-through of a section: when and at which
+   * word it started, the last word heard and when. */
+  private run = { section: -1, start: 0, word: 0, last: -1, lastAt: 0, done: false };
+  /** Voice mode, playing but at speed 0: waiting for you (after a silence,
+   * at a section start, after a jump). Not a pause: it goes on by itself. */
+  private holding = false;
+  /** Voice mode: the speed factor your voice sets (1 = your wpm). */
+  private steer = 1;
 
   /** Voice mode: when the last position arrived (pause helper). */
   private lastHeardAt = 0;
@@ -549,7 +566,7 @@ export class Prompter {
     } else if (this.countdownUntil) {
       this.runCountdown(now);
     } else if (this.voice) {
-      this.follow(dt);
+      if (this.playing && !this.holding) this.advanceVoice(dt * this.easeIn(now), now);
     } else if (this.playing && now >= this.dwellUntil) {
       this.advance(dt * this.easeIn(now), now);
     }
@@ -561,6 +578,7 @@ export class Prompter {
       this.updateHud();
     }
     this.updateTimer(dt);
+    this.updateHold(now);
     this.updatePauseHint(now);
     this.expireHeard(now);
     this.draw();
@@ -645,15 +663,100 @@ export class Prompter {
   private trackRun(i: number, at: number): void {
     const section = this.sectionOfWord(i);
     if (section !== this.run.section || i < this.marked - 3) {
-      this.run = { section, start: at, word: i, done: false };
+      this.finishRun(); // e.g. its last words were never recognised
+      this.run = { section, start: at, word: i, last: i, lastAt: at, done: false };
     }
-    const last = (this.sectionStarts[section + 1] ?? this.wordEls.length) - 1;
-    if (!this.run.done && i >= last - 2 && at - this.run.start > 1000) {
-      this.run.done = true;
-      // Words from the first one heard to here: if the start was missed,
-      // the speed isn't overstated.
-      this.callbacks.onSectionDone?.(section, (at - this.run.start) / 1000, i - this.run.word + 1);
+    this.run.last = i;
+    this.run.lastAt = at;
+    if (i >= this.lastWordOf(section) - 2) this.finishRun();
+  }
+
+  /**
+   * Report the read-through as done if it got near the section's end. Timed
+   * from the first heard word to the last; words over that span, so a missed
+   * start doesn't overstate the speed.
+   */
+  private finishRun(): void {
+    const r = this.run;
+    if (r.done || r.section < 0 || r.last < this.lastWordOf(r.section) - END_WORDS) return;
+    if (r.lastAt - r.start <= 1000) return;
+    r.done = true;
+    this.callbacks.onSectionDone?.(r.section, (r.lastAt - r.start) / 1000, r.last - r.word + 1);
+  }
+
+  private lastWordOf(section: number): number {
+    return (this.sectionStarts[section + 1] ?? this.wordEls.length) - 1;
+  }
+
+  /** Near the end of its section: the next part may begin. */
+  private nearEnd(): boolean {
+    const w = this.voiceWord;
+    return w >= 0 && w >= this.lastWordOf(this.sectionOfWord(w)) - END_WORDS;
+  }
+
+  /**
+   * Voice mode: auto-scroll, with your voice setting the speed. Ahead of the
+   * text: faster; behind: slower; far off: glide there. The section only ends
+   * once you're near its end; then the next one waits for your first words.
+   */
+  private advanceVoice(dt: number, now: number): void {
+    const line = this.lineHeightPx();
+    const el = this.wordEls[this.voiceWord];
+    let desired = 1;
+    if (el) {
+      const target = this.offsetIn(el) + el.offsetHeight / 2 - line / 2;
+      const gap = (target - this.pos) / line;
+      if (Math.abs(gap) > GLIDE_LINES) {
+        this.tween = { from: this.pos, to: target, start: now };
+        return;
+      }
+      const s = STEERING[this.settings.steering] ?? STEERING.medium;
+      desired = Math.min(s.max, Math.max(s.min, 1 + s.gain * gap));
     }
+    this.steer += (desired - this.steer) * (1 - Math.exp(-dt / STEER_TAU));
+
+    const i = this.blockAt(this.pos);
+    const block = this.script.blocks[i];
+    if (!block) return;
+    if (block.type === "separator") {
+      if (this.nearEnd()) this.endOfSection();
+      else this.pos = this.tops[i] ?? this.pos; // wait at the end for you
+      return;
+    }
+    this.pos += (this.blockHeight(i) / blockSeconds(block, this.settings)) * dt * this.steer;
+    if (this.pos >= this.total) {
+      this.pos = this.total;
+      this.holding = true;
+    }
+  }
+
+  /** Voice: this section is done; the next one starts when it hears you. */
+  private endOfSection(): void {
+    this.finishRun();
+    const next = this.sectionOfWord(Math.max(0, this.voiceWord)) + 1;
+    if (next < this.script.sections.length) this.goToSection(next);
+    this.holding = true;
+    this.updateHud();
+  }
+
+  /**
+   * Voice: hold still (speed 0, still playing) after `silenceHold` seconds of
+   * silence: no sound and no new word. Near a section's end, the silence ends
+   * the section instead, even if its last word wasn't recognised.
+   */
+  private updateHold(now: number): void {
+    const wait = this.settings.silenceHold * 1000;
+    if (!this.voice || !this.playing || this.holding || wait <= 0) return;
+    if (this.lastHeardAt === 0 || now - Math.max(this.lastHeardAt, this.lastSoundAt) < wait) return;
+    if (this.nearEnd()) this.endOfSection();
+    else {
+      this.holding = true;
+      this.updateHud();
+    }
+  }
+
+  get isHolding(): boolean {
+    return this.holding;
   }
 
   sectionTitle(n: number): string {
@@ -779,6 +882,7 @@ export class Prompter {
     if (this.pos >= this.total && !this.voice) return;
     const was = this.playing;
     this.playing = true;
+    if (this.voice) this.holding = true; // goes on when it hears you
     this.dwellUntil = 0;
     const now = this.win.performance.now();
     // The 3-2-1 is for auto-scroll; in voice mode the text waits for you.
@@ -815,12 +919,14 @@ export class Prompter {
   /** Jumping always pauses: you get a breath before the (re)take. */
   goToBlock(i: number, animate = true): void {
     const target = this.tops[i] ?? 0;
-    // In voice mode you just start talking again, so don't pause there.
+    // In voice mode you just start talking again: no pause, but the text
+    // waits (speed 0) until it hears you.
     if (!this.voice) this.pause();
+    else this.holding = true;
     this.current = i;
     const word = this.blockWord[i] ?? 0;
     this.clearHeard();
-    this.run = { section: -1, start: 0, word: 0, done: false }; // a jump: no run in progress
+    this.run = { section: -1, start: 0, word: 0, last: -1, lastAt: 0, done: false }; // a jump: no run in progress
     this.highlight(word - 1);
     this.voiceWord = -1;
     this.callbacks.onSeek?.(word);
@@ -994,6 +1100,8 @@ export class Prompter {
     this.voice = active;
     this.stage.toggleAttribute("data-voice", active);
     if (active) {
+      this.holding = true; // wait for the first words
+      this.steer = 1;
       this.play();
       this.highlight(this.marked); // place the spotlight before the first word is heard
     } else {
@@ -1020,27 +1128,17 @@ export class Prompter {
     }
     this.highlight(i);
     this.voiceWord = i;
-    this.lastHeardAt = this.win.performance.now();
+    this.lastHeardAt = at;
+    if (this.holding) {
+      this.holding = false; // heard you: go on, easing up to speed
+      this.playStart = at;
+      this.updateHud();
+    }
   }
 
   setVoiceInfo(text: string): void {
     this.voiceInfo = text;
     this.updateHud();
-  }
-
-  /**
-   * Ease towards the spoken word's line: each frame closes a fixed fraction
-   * of the gap (exponential smoothing), so small steps look calm and big
-   * corrections still arrive quickly. Measured every frame, so it stays right
-   * after a resize or rotation.
-   */
-  private follow(dt: number): void {
-    const el = this.wordEls[this.voiceWord];
-    if (!el || !this.playing) return;
-    // Aim at the word's middle: a word's box is only as tall as its letters,
-    // so its top isn't the top of the line (that's what `pos` means).
-    const target = this.offsetIn(el) + el.offsetHeight / 2 - this.lineHeightPx() / 2;
-    this.pos += (target - this.pos) * (1 - Math.exp(-dt / FOLLOW_TAU));
   }
 
   /**
@@ -1077,12 +1175,23 @@ export class Prompter {
   }
 
   private updateLight(): void {
-    const state = this.voiceWaiting ? "waiting" : this.playing ? "on" : "paused";
+    const state = this.voiceWaiting
+      ? "standby"
+      : !this.playing
+        ? "paused"
+        : this.voice && this.holding
+          ? "hold"
+          : "on";
     if (this.lightEl.dataset.state === state) return;
     this.lightEl.dataset.state = state;
     this.lightEl.setAttribute(
       "aria-label",
-      { on: "Going", paused: "Paused", waiting: "Voice tracking not ready yet" }[state],
+      {
+        on: "Going",
+        hold: "Waiting for you",
+        paused: "Paused",
+        standby: "Voice tracking not ready yet",
+      }[state],
     );
   }
 
@@ -1091,7 +1200,7 @@ export class Prompter {
     const n = this.currentSection();
     const total = this.script.sections.length;
     const title = this.script.sections[n]?.title ?? "";
-    const state = this.playing ? "▶" : "❚❚";
+    const state = !this.playing ? "❚❚" : this.voice && this.holding ? "◌ waiting for you" : "▶";
     const mode = this.voice ? "🎙 voice" : `${this.settings.wpm} wpm`;
     const info = this.voiceInfo ? `  ·  ${this.voiceInfo}` : "";
     const normally = this.lengths[n];
