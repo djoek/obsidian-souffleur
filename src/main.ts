@@ -15,15 +15,8 @@ import { SECTIONS_VIEW, SectionsView } from "./sections";
 import { PrompterView, VIEW_TYPE } from "./view";
 import { firstFamily, fontStack, installedFonts } from "./fonts";
 import { HOOKS, type HookContext, type HookEvent, cleanHooks, hookEnv } from "./hooks";
-import {
-  ACTIONS,
-  type Action,
-  actionsFor,
-  cleanBindings,
-  describeInput,
-  keyInput,
-  Midi,
-} from "./inputs";
+import { ACTIONS, PLUGIN_ACTIONS, type Action, type Source, actionName, keyAction } from "./controls";
+import { actionsFor, cleanBindings, describeInput, keyInput, Midi } from "./inputs";
 import { VoiceClient, type VoiceState } from "./voice";
 
 export default class SouffleurPlugin extends Plugin {
@@ -67,45 +60,27 @@ export default class SouffleurPlugin extends Plugin {
       checkCallback: (checking) => this.openCommand(checking, true),
     });
 
-    // Controls usable from any window, so you can bind Obsidian hotkeys
-    // (or a Stream Deck / foot pedal that sends keystrokes) to them.
-    const control = (id: string, name: string, fn: (v: PrompterView) => void) =>
+    // Every action is a command too, usable from any window: bind Obsidian
+    // hotkeys (or a Stream Deck / foot pedal that sends keystrokes) to them.
+    for (const a of ACTIONS) {
+      if (!a.command) continue;
       this.addCommand({
-        id,
-        name,
+        id: a.command,
+        name: a.name,
         checkCallback: (checking) => {
-          const views = this.views();
-          if (views.length === 0) return false;
-          if (!checking) views.forEach(fn);
+          if (a.id === "resetVoice" ? !this.voice : !PLUGIN_ACTIONS.has(a.id) && !this.views().length) {
+            return false;
+          }
+          if (!checking) this.dispatch(a.id, "command");
           return true;
         },
       });
-    control("toggle", "Play / pause", (v) => v.prompter?.toggle());
-    control("next-section", "Next section", (v) => v.prompter?.nextSection());
-    control("prev-section", "Previous section / restart section", (v) => v.prompter?.prevSection());
-    control("faster", "Faster", (v) => v.prompter?.adjustWpm(10));
-    control("slower", "Slower", (v) => v.prompter?.adjustWpm(-10));
-
-    this.addCommand({
-      id: "toggle-voice",
-      name: "Toggle voice tracking",
-      callback: () => void this.toggleVoice(),
-    });
-    this.addCommand({
-      id: "reset-voice",
-      name: "Reset voice matching",
-      checkCallback: (checking) => {
-        if (!this.voice) return false;
-        if (!checking) this.resetVoice();
-        return true;
-      },
-    });
+    }
 
     // Escape in the main window (going back to editing) pauses prompters too.
     // It doesn't consume the key, so Escape keeps its normal job there.
     this.registerDomEvent(window, "keydown", (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      for (const v of this.views()) if (v.prompter?.isPlaying) v.prompter.pause();
+      if (e.key === "Escape" && this.views().length) this.dispatch("pause", "key");
     });
 
     this.app.workspace.onLayoutReady(() => {
@@ -174,45 +149,33 @@ export default class SouffleurPlugin extends Plugin {
 
   // ── Pedals, clickers, MIDI ─────────────────────────────────────────────
 
-  /** Run an action on one prompter, or all open ones. */
-  runAction(action: Action, only?: PrompterView): void {
+  /**
+   * The one way in for every input (see controls.ts): run `action` on one
+   * prompter, or on all open ones. Voice tracking actions are the plugin's.
+   */
+  dispatch(action: Action, source: Source, only?: PrompterView): void {
+    if (action === "toggleVoice") return void this.toggleVoice();
     if (action === "resetVoice") return this.resetVoice();
-    for (const v of only ? [only] : this.views()) {
-      const p = v.prompter;
-      if (!p) continue;
-      switch (action) {
-        case "toggle":
-          p.toggle();
-          break;
-        case "next":
-          p.nextSection();
-          break;
-        case "prev":
-          p.prevSection();
-          break;
-        case "faster":
-          p.adjustWpm(10);
-          break;
-        case "slower":
-          p.adjustWpm(-10);
-          break;
-        case "lineDown":
-          p.lines(1);
-          break;
-        case "lineUp":
-          p.lines(-1);
-          break;
-      }
-    }
+    for (const v of only ? [only] : this.views()) v.prompter?.perform(action, source);
   }
 
-  /** A key pressed in a prompter window: true if it was a learned input. */
-  handleLearnedKey(e: KeyboardEvent, view: PrompterView): boolean {
+  /**
+   * A key pressed in a prompter window: a learned key (pedal, clicker) first,
+   * so it can override a built-in key; then the built-in keys. True if it
+   * was ours and shouldn't do anything else.
+   */
+  handleKey(e: KeyboardEvent, view: PrompterView): boolean {
     if (e.metaKey || e.ctrlKey || e.altKey) return false;
     const input = keyInput(e);
-    const actions = input ? actionsFor(this.settings.bindings, input) : [];
-    actions.forEach((a) => this.runAction(a, view));
-    return actions.length > 0;
+    const learned = input ? actionsFor(this.settings.bindings, input) : [];
+    if (learned.length) {
+      learned.forEach((a) => this.dispatch(a, "key", view));
+      return true;
+    }
+    const builtIn = keyAction(e);
+    if (!builtIn) return false;
+    this.dispatch(builtIn.action, "key", view);
+    return builtIn.consume;
   }
 
   /** Listen to MIDI only while some binding uses it (no prompt otherwise). */
@@ -221,7 +184,7 @@ export default class SouffleurPlugin extends Plugin {
     if (wanted && !this.stopMidiListener) {
       if (!(await this.midi.start())) return;
       this.stopMidiListener = this.midi.on((input) =>
-        actionsFor(this.settings.bindings, input).forEach((a) => this.runAction(a)),
+        actionsFor(this.settings.bindings, input).forEach((a) => this.dispatch(a, "midi")),
       );
     } else if (!wanted) {
       // Also closes MIDI that was opened only for learning.
@@ -497,7 +460,7 @@ export class SouffleurSettingTab extends PluginSettingTab {
         });
       });
 
-    for (const action of ACTIONS) {
+    for (const action of ACTIONS.filter((a) => a.learn)) {
       const bound = plugin.settings.bindings.filter((b) => b.action === action.id);
       const row = new Setting(containerEl)
         .setName(action.name)
@@ -542,7 +505,7 @@ export class SouffleurSettingTab extends PluginSettingTab {
           { bindings: [...plugin.settings.bindings, { action, input }] },
           false,
         );
-        new Notice(`${describeInput(input)} → ${ACTIONS.find((a) => a.id === action)?.name}`);
+        new Notice(`${describeInput(input)} → ${actionName(action)}`);
       }
       await plugin.syncMidi();
       if (input) this.display();

@@ -1,67 +1,36 @@
-// The scroll engine. Knows about the DOM, not about Obsidian, so it can also
-// run in a plain browser page (see dev/index.html).
+// The prompter: renders the script and the transport's position. Knows about
+// the DOM, not about Obsidian, so it can also run in a plain browser page
+// (see dev/index.html).
 //
-// Position model: `pos` is the y-coordinate *inside the text* that currently
-// sits on the eye line. Scrolling = changing `pos`; rendering = translating
-// the text so that `pos` lines up with the eye line.
+// Layers:
+//   controls.ts   actions: what any input (key, command, pedal, MIDI, voice) asks
+//   transport.ts  movement: play/pause/hold, position, speed, the voice policy
+//   events.ts     what happened: the view turns it into hooks, notes, messages
+//   this file     the screen: text, highlights, status bar, light, countdown
+//
+// Position model: the transport's `pos` is the y-coordinate *inside the text*
+// that sits on the eye line; drawing translates the text to line it up.
 
-import { blockSeconds, formatDuration, sectionLengths, spokenWords } from "./pacing";
+import { actionName, type Action, type Source } from "./controls";
+import { Emitter, type PrompterEvents } from "./events";
+import { formatDuration, sectionLengths } from "./pacing";
 import type { Run, Script } from "./parser";
 import type { PrompterSettings } from "./settings";
+import { Transport } from "./transport";
 
-export interface PrompterCallbacks {
-  /** Called when the speed changes from the keyboard, so it can be saved. */
-  onWpmChange?: (wpm: number) => void;
-  /** The words as numbered on screen, after every (re)render, with the word
-   * each section starts at. */
-  onScript?: (words: string[], word: number, sections: number[]) => void;
-  /** You jumped (N, P, Home, ...): `word` is the first word you'll say next. */
-  onSeek?: (word: number) => void;
-  /** V pressed in the prompter. */
-  onToggleVoice?: () => void;
-  /** R pressed in the prompter. */
-  onResetVoice?: () => void;
-  /** A section started (scrolled or jumped into, a retake, or by voice). */
-  onSection?: (section: number) => void;
-  /** Play/pause changed: in voice mode, pause means "stop listening". */
-  onListening?: (on: boolean) => void;
-  /** Voice mode: section `section` was read to its end, in `seconds`
-   * (first heard word to last). */
-  onSectionDone?: (section: number, seconds: number, words: number) => void;
-}
-
-const JUMP_MS = 450;
 /**
  * If no animation frame arrives within this time, run the loop from a timer.
  * Some setups (macOS full screen on a DisplayLink display) stop delivering
  * requestAnimationFrame callbacks; the timer keeps the prompter moving.
  */
 const FRAME_FALLBACK_MS = 50;
-/**
- * Voice mode steers the auto-scroll: the gap to the last heard word, in lines,
- * sets a speed factor (gain per line, within limits); the factor changes
- * smoothly (STEER_TAU). A gap of more than GLIDE_LINES glides there directly.
- */
-const STEERING = {
-  gentle: { gain: 0.15, min: 0.8, max: 1.25 },
-  medium: { gain: 0.3, min: 0.6, max: 1.6 },
-  firm: { gain: 0.6, min: 0.4, max: 2.2 },
-} as const;
-const STEER_TAU = 0.6;
-const GLIDE_LINES = 3;
-/** Voice: the section can end once you're within this many words of its end. */
-const END_WORDS = 12;
-/** Microphone level (RMS) above which we count it as sound: about -40 dBFS,
- * above a quiet room's noise, below speech. */
-const SOUND_RMS = 0.01;
-
-interface Tween {
-  from: number;
-  to: number;
-  start: number;
-}
 
 export class Prompter {
+  /** Everything that happens here; the view listens. */
+  readonly events = new Emitter<PrompterEvents>();
+  /** Movement. Rendering reads it; actions go to it. */
+  readonly transport: Transport;
+
   private win: Window;
   private doc: Document;
   private stage: HTMLElement;
@@ -72,6 +41,7 @@ export class Prompter {
   private toastEl: HTMLElement;
   /** Status light, top right as you read it: like a camera's tally light. */
   private lightEl: HTMLElement;
+  private countdownEl: HTMLElement;
   /** Voice tracking is on, but the voice process isn't ready yet. */
   private voiceWaiting = false;
 
@@ -84,15 +54,7 @@ export class Prompter {
   private bandEl: HTMLElement;
   /** Index of the first word in each block. */
   private blockWord: number[] = [];
-  private tops: number[] = [];
-  private total = 0;
 
-  private pos = 0;
-  private playing = false;
-  private dwellUntil = 0;
-  private current = -1;
-  private tween: Tween | null = null;
-  private lastFrame = 0;
   private frame = 0;
   private frameTimer = 0;
   // Diagnostics (D key): frames per second, and how many came from the timer.
@@ -102,60 +64,29 @@ export class Prompter {
   private toastTimer = 0;
   private resizeObserver: ResizeObserver;
 
-  // Voice mode: the voice process decides where we are.
-  private voice = false;
-  /** Scroll target: the word being spoken (-1 = none yet). */
-  private voiceWord = -1;
   /** Words just heard, with when: they keep data-heard for `heardHold` s. */
   private heard: { word: number; at: number }[] = [];
   /** Highlight bookkeeping: words up to here carry data-said. */
   private marked = -1;
   private voiceInfo = "";
-
-  // Time spent in the current section (counts up while playing/listening,
-  // restarts at every section) and how long each section normally takes.
-  private timerSection = -1;
-  /** A jump in progress: the section it goes to (its events wait for it). */
-  private jumpTo: number | null = null;
-  private elapsed = 0;
+  /** The section timer's second shown in the status bar. */
   private shownSecond = -1;
+  /** How long each section normally takes. */
   private lengths: number[] = [];
 
-  // Play: an optional 3-2-1, then an eased start.
-  private countdownUntil = 0;
-  private playStart = 0;
-  private countdownEl: HTMLElement;
-
   private wakeLock: WakeLockSentinel | null = null;
-
-  /** The word each section starts at. */
-  private sectionStarts: number[] = [];
-  /** Voice mode: the current read-through of a section: when and at which
-   * word it started, the last word heard and when. */
-  private run = { section: -1, start: 0, word: 0, last: -1, lastAt: 0, done: false };
-  /** Voice mode, playing but at speed 0: waiting for you (after a silence,
-   * at a section start, after a jump). Not a pause: it goes on by itself. */
-  private holding = false;
-  /** Voice mode: the speed factor your voice sets (1 = your wpm). */
-  private steer = 1;
-
-  /** Voice mode: when the last position arrived (pause helper). */
-  private lastHeardAt = 0;
-  /** Voice mode: when the microphone last picked up sound. */
-  private lastSoundAt = 0;
-
   /** Font size in use: the setting, or fitted to "words per line". */
   private fontPx = 0;
 
   constructor(
     host: HTMLElement,
     private settings: PrompterSettings,
-    private callbacks: PrompterCallbacks = {},
   ) {
     this.doc = host.ownerDocument;
     // Use the window this element lives in: a popout is a separate window
     // with its own animation clock.
     this.win = this.doc.defaultView ?? window;
+    this.transport = new Transport(settings, this.events, () => this.win.performance.now());
 
     this.stage = this.el("div", "sf-stage", host);
     this.rotor = this.el("div", "sf-rotor", this.stage);
@@ -169,20 +100,67 @@ export class Prompter {
     this.toastEl = this.el("output", "sf-toast", this.rotor);
     this.lightEl = this.el("div", "sf-light", this.rotor);
     this.lightEl.setAttribute("role", "status");
+    this.countdownEl = this.el("output", "sf-countdown", this.rotor);
+    this.countdownEl.hidden = true;
+    this.diagEl = this.el("pre", "sf-diag", this.rotor);
+    this.diagEl.hidden = true;
 
+    this.listen();
     this.stage.addEventListener("wheel", this.onWheel, { passive: false });
     this.resizeObserver = new ResizeObserver(() => this.layout());
     this.resizeObserver.observe(this.stage);
-
-    this.countdownEl = this.el("output", "sf-countdown", this.rotor);
-    this.countdownEl.hidden = true;
     this.doc.addEventListener("visibilitychange", this.onVisibility);
-    this.diagEl = this.el("pre", "sf-diag", this.rotor);
-    this.diagEl.hidden = true;
     this.applySettings(settings);
     // Web fonts change line widths once they load: lay out again then.
     void this.doc.fonts?.ready.then(() => this.layout());
     this.schedule();
+  }
+
+  /** The screen follows the transport. */
+  private listen(): void {
+    const e = this.events;
+    const hud = () => this.updateHud();
+    e.on("play", () => {
+      this.syncWake();
+      hud();
+    });
+    e.on("pause", () => {
+      this.syncWake();
+      hud();
+    });
+    e.on("hold", hud);
+    e.on("resume", hud);
+    e.on("section", () => {
+      this.shownSecond = 0;
+      hud();
+    });
+    e.on("block", () => {
+      this.updateRead();
+      hud();
+    });
+    e.on("seek", (word) => {
+      this.clearHeard();
+      this.highlight(word - 1);
+      this.updateRead();
+      hud();
+    });
+    e.on("heard", ({ word, retake }) => {
+      const at = this.win.performance.now();
+      if (retake) {
+        this.clearHeard(); // a retake: nothing stays coloured
+      } else if (this.settings.heardHold > 0) {
+        for (let w = Math.max(0, this.marked + 1); w <= word; w++) {
+          this.wordEls[w]?.setAttribute("data-heard", "");
+          this.heard.push({ word: w, at });
+        }
+      }
+      this.highlight(word);
+    });
+    e.on("wpm", (wpm) => {
+      this.settings = { ...this.settings, wpm };
+      this.toast(`${wpm} wpm`);
+      hud();
+    });
   }
 
   /** Ask for the next frame from both sources; whichever fires first wins. */
@@ -216,43 +194,34 @@ export class Prompter {
 
   /** Render a script. With `keepPlace`, stay on the same block after a reload. */
   setScript(script: Script, keepPlace = false): void {
-    const anchor = keepPlace ? this.anchor() : null;
-    // A reload that only changed comments (e.g. a "last run" note) keeps the
-    // same words: then the voice process needn't start over.
+    // A reload that only changed comments (e.g. a run note) keeps the same
+    // words: then the voice process needn't start over.
     const wordsBefore = this.words().join("\u0001");
     this.script = script;
     this.computeLengths();
     this.render();
     this.content.dataset.margin = this.notes.length ? this.settings.marginNotes : "off";
     this.geometry();
-    this.measure();
-    if (anchor) {
-      this.pos = this.fromAnchor(anchor);
-    } else {
-      this.goToBlock(this.startBlock(0), false);
-    }
-    this.current = this.blockAt(this.pos);
+    this.measure(keepPlace);
+    if (!keepPlace) this.transport.goToBlock(this.transport.startBlock(0), false);
     // A re-render made fresh spans: restore the marks on them.
-    if (this.voiceWord >= this.wordEls.length) this.voiceWord = -1;
-    const marked = Math.min(this.marked, this.wordEls.length - 1);
     this.marked = -1;
-    this.highlight(marked);
-    this.updateRead();
-    this.updateHud();
+    this.highlight(this.transport.said);
+    this.transport.settle();
     if (!keepPlace || this.words().join("\u0001") !== wordsBefore) this.announce();
   }
 
   /** Tell listeners (the voice process) the words and where we are. */
   announce(): void {
-    this.callbacks.onScript?.(this.words(), this.wordAtPos(), this.sectionStarts);
+    this.events.emit("script", {
+      words: this.words(),
+      word: this.transport.wordAtPos,
+      sections: this.transport.sectionStarts,
+    });
   }
 
   words(): string[] {
     return this.wordEls.map((el) => el.textContent ?? "");
-  }
-
-  private wordAtPos(): number {
-    return this.blockWord[this.blockAt(this.pos)] ?? 0;
   }
 
   private render(): void {
@@ -299,9 +268,11 @@ export class Prompter {
       this.renderRuns(el, block.runs, this.els.length, spoken);
       this.els.push(el);
     }
-    this.sectionStarts = this.script.sections.map(
-      (sec) => this.blockWord[sec.firstBlock] ?? this.wordEls.length,
-    );
+    this.transport.setScript({
+      script: this.script,
+      blockWord: this.blockWord,
+      wordCount: this.wordEls.length,
+    });
   }
 
   private sectionLabel(index: number, total: number): string {
@@ -353,6 +324,7 @@ export class Prompter {
     const renumber = this.settings.speakHeadings !== s.speakHeadings;
     const restyle = renumber || this.settings.boldStarts !== s.boldStarts;
     this.settings = s;
+    this.transport.setSettings(s);
     const st = this.stage.style;
     st.setProperty("--sf-font", s.fontFamily);
     st.setProperty("--sf-size", `${s.fontSize}px`);
@@ -387,10 +359,8 @@ export class Prompter {
 
   /** Size and orient the rotor. Rotation by 90/270 swaps width and height. */
   private layout(): void {
-    const anchor = this.anchor();
     this.geometry();
     this.measure();
-    if (anchor) this.pos = this.fromAnchor(anchor);
     this.draw();
   }
 
@@ -428,24 +398,34 @@ export class Prompter {
    * `renumber`, word numbers changed: clear the marks and tell the voice
    * process the new word list. */
   private rerender(renumber = false): void {
-    const anchor = this.anchor();
-    const marked = renumber ? -1 : this.marked;
-    const voiceWord = renumber ? -1 : this.voiceWord;
+    if (renumber) this.transport.forgetWords();
     this.heard = []; // the spans are new
     this.render();
     this.measure();
-    if (anchor) this.pos = this.fromAnchor(anchor);
     this.marked = -1;
-    this.highlight(marked);
-    this.voiceWord = voiceWord;
+    this.highlight(this.transport.said);
     this.updateRead();
     if (renumber) this.announce();
   }
 
-  private measure(): void {
-    this.tops = this.els.map((el) => this.offsetIn(el));
+  /** Measure the blocks and hand the layout to the transport. */
+  private measure(keepPlace = true): void {
+    const tops = this.els.map((el) => this.offsetIn(el));
     this.placeNotes();
-    this.total = this.content.scrollHeight;
+    const lineHeight = this.lineHeightPx();
+    this.transport.setGeometry(
+      {
+        tops,
+        total: this.content.scrollHeight,
+        lineHeight,
+        // The middle of the word's line, so the markers point at it.
+        wordY: (w) => {
+          const el = this.wordEls[w];
+          return el ? this.offsetIn(el) + el.offsetHeight / 2 - lineHeight / 2 : null;
+        },
+      },
+      keepPlace,
+    );
   }
 
   /** Each note level with its anchor's line, pushed down if the note above
@@ -507,82 +487,30 @@ export class Prompter {
   /** `pos` is the top of the line you read; shift by half a line so the
    * middle of that line sits on the eye line, level with the markers. */
   private draw(): void {
-    const y = this.eyeY() - this.pos - this.lineHeightPx() / 2;
+    const y = this.eyeY() - this.transport.pos - this.lineHeightPx() / 2;
     this.content.style.transform = `translateY(${y}px)`;
   }
 
-  // ── Position helpers ───────────────────────────────────────────────────
+  // ── The frame ──────────────────────────────────────────────────────────
 
-  private blockAt(pos: number): number {
-    // Binary search: last block whose top is <= pos.
-    let lo = 0;
-    let hi = this.tops.length - 1;
-    let found = 0;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if ((this.tops[mid] ?? 0) <= pos) {
-        found = mid;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    return found;
-  }
-
-  private blockHeight(i: number): number {
-    const top = this.tops[i] ?? 0;
-    const next = this.tops[i + 1] ?? this.total;
-    return Math.max(1, next - top);
-  }
-
-  /** Remember "block i, fraction f" so a re-layout keeps your place. */
-  private anchor(): { i: number; f: number } | null {
-    if (this.tops.length === 0) return null;
-    const i = this.blockAt(this.pos);
-    return { i, f: (this.pos - (this.tops[i] ?? 0)) / this.blockHeight(i) };
-  }
-
-  private fromAnchor({ i, f }: { i: number; f: number }): number {
-    const j = Math.min(i, this.tops.length - 1);
-    return (this.tops[j] ?? 0) + f * this.blockHeight(j);
-  }
-
-  private currentSection(): number {
-    return this.script.blocks[this.blockAt(this.pos)]?.section ?? 0;
-  }
-
-  // ── Animation loop ─────────────────────────────────────────────────────
-
-  private tick = (now: number): void => {
-    const dt = this.lastFrame ? Math.min(0.1, (now - this.lastFrame) / 1000) : 0;
-    this.lastFrame = now;
-
-    if (this.tween) {
-      const t = Math.min(1, (now - this.tween.start) / JUMP_MS);
-      const ease = 1 - (1 - t) ** 3;
-      this.pos = this.tween.from + (this.tween.to - this.tween.from) * ease;
-      if (t >= 1) this.tween = null;
-    } else if (this.countdownUntil) {
-      this.runCountdown(now);
-    } else if (this.voice) {
-      if (this.playing && !this.holding) this.advanceVoice(dt * this.easeIn(now), now);
-    } else if (this.playing && now >= this.dwellUntil) {
-      this.advance(dt * this.easeIn(now), now);
-    }
-
-    const i = this.blockAt(this.pos);
-    if (i !== this.current) {
-      this.current = i;
-      this.updateRead();
+  private tick(now: number): void {
+    this.transport.tick(now);
+    this.updateCountdown(now);
+    const second = Math.floor(this.transport.elapsed);
+    if (second !== this.shownSecond) {
+      this.shownSecond = second;
       this.updateHud();
     }
-    this.updateTimer(dt);
-    this.updateHold(now);
     this.updatePauseHint(now);
     this.expireHeard(now);
     this.draw();
-  };
+  }
+
+  private updateCountdown(now: number): void {
+    const left = this.transport.countdownLeft(now);
+    if (left > 0) this.countdownEl.textContent = String(left);
+    if (this.countdownEl.hidden !== left <= 0) this.countdownEl.hidden = left <= 0;
+  }
 
   toggleDiag(): void {
     this.diag = !this.diag;
@@ -594,192 +522,16 @@ export class Prompter {
     const secs = (now - this.frames.since) / 1000;
     if (secs < 0.5) return;
     const { raf, timer } = this.frames;
+    const t = this.transport;
     const fs = this.doc.fullscreenElement ? "element" : "no";
     this.diagEl.textContent =
       `frames/s  ${((raf + timer) / secs).toFixed(0)}  (raf ${raf}, timer ${timer})\n` +
-      `pos       ${this.pos.toFixed(0)} / ${this.total}\n` +
-      `playing   ${this.playing}   voice ${this.voice}\n` +
+      `pos       ${t.pos.toFixed(0)} / ${t.total}\n` +
+      `playing   ${t.playing}   holding ${t.holding}   voice ${t.voice}   steer ${t.steer.toFixed(2)}\n` +
       `size      ${this.stage.clientWidth}×${this.stage.clientHeight}  ` +
       `dpr ${this.win.devicePixelRatio}  fullscreen ${fs}\n` +
       `visible   ${this.doc.visibilityState}  focus ${this.doc.hasFocus()}`;
     this.frames = { raf: 0, timer: 0, since: now };
-  }
-
-  /**
-   * The structure-aware part: speed is "this block's height, in the time it
-   * takes to say this block's words". Short headings pass quickly, dense
-   * paragraphs slowly, at the same reading pace.
-   */
-  private advance(dt: number, now: number): void {
-    const i = this.blockAt(this.pos);
-    const block = this.script.blocks[i];
-    if (!block) return;
-
-    if (i !== this.current) {
-      // We just crossed into block i.
-      if (block.type === "separator" && this.settings.stopAtSection) {
-        this.goToSection(block.section);
-        return;
-      }
-      if (block.type === "heading" && this.settings.headingPause > 0) {
-        this.pos = this.tops[i] ?? this.pos;
-        this.dwellUntil = now + this.settings.headingPause * 1000;
-        return;
-      }
-    }
-
-    this.pos += (this.blockHeight(i) / blockSeconds(block, this.settings)) * dt;
-
-    if (this.pos >= this.total) {
-      this.pos = this.total;
-      this.pause();
-    }
-  }
-
-  /** Smooth start: 0 → 1 over `smoothStart` seconds after Play (ease-in-out). */
-  private easeIn(now: number): number {
-    const ramp = this.settings.smoothStart * 1000;
-    if (ramp <= 0) return 1;
-    const t = Math.min(1, (now - this.playStart) / ramp);
-    return (1 - Math.cos(Math.PI * t)) / 2;
-  }
-
-  private runCountdown(now: number): void {
-    const left = Math.ceil((this.countdownUntil - now) / 1000);
-    if (left > 0) {
-      this.countdownEl.textContent = String(left);
-      return;
-    }
-    this.countdownUntil = 0;
-    this.countdownEl.hidden = true;
-    this.playStart = now;
-  }
-
-  /**
-   * Time a read-through: from the first word heard in a section to its end
-   * (within its last 3 words, as a short last word is sometimes missed).
-   * Starting the section over, by voice or a jump, starts the clock again.
-   */
-  private trackRun(i: number, at: number): void {
-    const section = this.sectionOfWord(i);
-    if (section !== this.run.section || i < this.marked - 3) {
-      this.finishRun(); // e.g. its last words were never recognised
-      this.run = { section, start: at, word: i, last: i, lastAt: at, done: false };
-    }
-    this.run.last = i;
-    this.run.lastAt = at;
-    if (i >= this.lastWordOf(section) - 2) this.finishRun();
-  }
-
-  /**
-   * Report the read-through as done if it got near the section's end. Timed
-   * from the first heard word to the last; words over that span, so a missed
-   * start doesn't overstate the speed.
-   */
-  private finishRun(): void {
-    const r = this.run;
-    if (r.done || r.section < 0 || r.last < this.lastWordOf(r.section) - END_WORDS) return;
-    if (r.lastAt - r.start <= 1000) return;
-    r.done = true;
-    this.callbacks.onSectionDone?.(r.section, (r.lastAt - r.start) / 1000, r.last - r.word + 1);
-  }
-
-  private lastWordOf(section: number): number {
-    return (this.sectionStarts[section + 1] ?? this.wordEls.length) - 1;
-  }
-
-  /** Near the end of its section: the next part may begin. */
-  private nearEnd(): boolean {
-    const w = this.voiceWord;
-    return w >= 0 && w >= this.lastWordOf(this.sectionOfWord(w)) - END_WORDS;
-  }
-
-  /**
-   * Voice mode: auto-scroll, with your voice setting the speed. Ahead of the
-   * text: faster; behind: slower; far off: glide there. The section only ends
-   * once you're near its end; then the next one waits for your first words.
-   */
-  private advanceVoice(dt: number, now: number): void {
-    const line = this.lineHeightPx();
-    const el = this.wordEls[this.voiceWord];
-    let desired = 1;
-    if (el) {
-      const target = this.offsetIn(el) + el.offsetHeight / 2 - line / 2;
-      const gap = (target - this.pos) / line;
-      if (Math.abs(gap) > GLIDE_LINES) {
-        this.tween = { from: this.pos, to: target, start: now };
-        return;
-      }
-      const s = STEERING[this.settings.steering] ?? STEERING.medium;
-      desired = Math.min(s.max, Math.max(s.min, 1 + s.gain * gap));
-    }
-    this.steer += (desired - this.steer) * (1 - Math.exp(-dt / STEER_TAU));
-
-    const i = this.blockAt(this.pos);
-    const block = this.script.blocks[i];
-    if (!block) return;
-    if (block.type === "separator") {
-      if (this.nearEnd()) this.endOfSection();
-      else this.pos = this.tops[i] ?? this.pos; // wait at the end for you
-      return;
-    }
-    this.pos += (this.blockHeight(i) / blockSeconds(block, this.settings)) * dt * this.steer;
-    if (this.pos >= this.total) {
-      this.pos = this.total;
-      this.holding = true;
-    }
-  }
-
-  /** Voice: this section is done; the next one starts when it hears you. */
-  private endOfSection(): void {
-    this.finishRun();
-    const next = this.sectionOfWord(Math.max(0, this.voiceWord)) + 1;
-    if (next < this.script.sections.length) this.goToSection(next);
-    this.holding = true;
-    this.updateHud();
-  }
-
-  /**
-   * Voice: hold still (speed 0, still playing) after `silenceHold` seconds of
-   * silence: no sound and no new word. Near a section's end, the silence ends
-   * the section instead, even if its last word wasn't recognised.
-   */
-  private updateHold(now: number): void {
-    const wait = this.settings.silenceHold * 1000;
-    if (!this.voice || !this.playing || this.holding || wait <= 0) return;
-    if (this.lastHeardAt === 0 || now - Math.max(this.lastHeardAt, this.lastSoundAt) < wait) return;
-    if (this.nearEnd()) this.endOfSection();
-    else {
-      this.holding = true;
-      this.updateHud();
-    }
-  }
-
-  get isHolding(): boolean {
-    return this.holding;
-  }
-
-  sectionTitle(n: number): string {
-    return this.script.sections[n]?.title ?? "";
-  }
-
-  get section(): number {
-    return this.currentSection();
-  }
-
-  get voiceMode(): boolean {
-    return this.voice;
-  }
-
-  /** Word numbers [from, to) of section `n`. */
-  sectionRange(n: number): [number, number] {
-    return [this.sectionStarts[n] ?? 0, this.sectionStarts[n + 1] ?? this.wordEls.length];
-  }
-
-  private sectionOfWord(i: number): number {
-    let n = 0;
-    while (n + 1 < this.sectionStarts.length && (this.sectionStarts[n + 1] ?? Infinity) <= i) n++;
-    return n;
   }
 
   /** Heard words lose their colour after `heardHold` seconds (CSS fades). */
@@ -795,55 +547,23 @@ export class Prompter {
     this.heard = [];
   }
 
-  /** Voice mode: after a silence, light up the words to say next. */
-  /** The microphone level, from the voice process (4× a second). */
-  setLevel(rms: number): void {
-    if (rms > SOUND_RMS) this.lastSoundAt = this.win.performance.now();
-  }
-
   /**
    * Pause helper: only on a real silence. Both must be true for `pauseHint`
    * seconds: no new word recognised, and no sound from the microphone. So it
    * doesn't appear while you speak and the matching catches up.
    */
   private updatePauseHint(now: number): void {
+    const t = this.transport;
     const wait = this.settings.pauseHint * 1000;
-    const quietSince = Math.max(this.lastHeardAt, this.lastSoundAt);
-    const paused =
-      wait > 0 && this.voice && this.playing && this.lastHeardAt > 0 && now - quietSince > wait;
+    const quiet = t.quietSince;
+    const paused = wait > 0 && t.voice && t.playing && quiet > 0 && now - quiet > wait;
     if (paused !== this.stage.hasAttribute("data-paused")) {
       this.stage.toggleAttribute("data-paused", paused);
     }
   }
 
-  // ── Section timer ──────────────────────────────────────────────────────
-
   private computeLengths(): void {
     this.lengths = sectionLengths(this.script, this.settings).map((l) => l.seconds);
-  }
-
-  /** Counts while playing or listening, never during the 3-2-1; a new
-   * section (by scrolling, voice or a jump) starts again at 0:00. */
-  private updateTimer(dt: number): void {
-    const n = this.currentSection();
-    if (this.jumpTo !== null) {
-      if (n !== this.jumpTo || this.tween) return; // still sliding there
-      this.jumpTo = null;
-      this.timerSection = -1; // arrived: a new start, even in the same section
-    }
-    if (n !== this.timerSection) {
-      this.timerSection = n;
-      this.callbacks.onSection?.(n);
-      this.elapsed = 0;
-      this.shownSecond = -1;
-    } else if (this.playing && !this.countdownUntil) {
-      this.elapsed += dt;
-    }
-    const second = Math.floor(this.elapsed);
-    if (second !== this.shownSecond) {
-      this.shownSecond = second;
-      this.updateHud();
-    }
   }
 
   // ── Keep the screen awake ──────────────────────────────────────────────
@@ -867,7 +587,8 @@ export class Prompter {
   }
 
   private syncWake(): void {
-    if (this.settings.keepAwake && (this.playing || this.voice)) void this.holdWake();
+    const t = this.transport;
+    if (this.settings.keepAwake && (t.playing || t.voice)) void this.holdWake();
     else void this.releaseWake();
   }
 
@@ -876,264 +597,135 @@ export class Prompter {
     if (this.doc.visibilityState === "visible") this.syncWake();
   };
 
-  // ── Controls ───────────────────────────────────────────────────────────
-
-  play(): void {
-    if (this.pos >= this.total && !this.voice) return;
-    const was = this.playing;
-    this.playing = true;
-    if (this.voice) this.holding = true; // goes on when it hears you
-    this.dwellUntil = 0;
-    const now = this.win.performance.now();
-    // The 3-2-1 is for auto-scroll; in voice mode the text waits for you.
-    if (!this.voice && this.settings.countdown > 0) {
-      this.countdownUntil = now + this.settings.countdown * 1000;
-      this.countdownEl.textContent = String(this.settings.countdown);
-      this.countdownEl.hidden = false;
-    }
-    this.playStart = now;
-    this.syncWake();
-    this.updateHud();
-    if (!was) this.callbacks.onListening?.(true); // only on a real change (hooks)
-  }
-
-  get isPlaying(): boolean {
-    return this.playing;
-  }
-
-  pause(): void {
-    const was = this.playing;
-    this.playing = false;
-    this.countdownUntil = 0;
-    this.countdownEl.hidden = true;
-    this.syncWake();
-    this.updateHud();
-    if (was) this.callbacks.onListening?.(false); // only on a real change (hooks)
-  }
-
-  toggle(): void {
-    if (this.playing) this.pause();
-    else this.play();
-  }
-
-  /** Jumping always pauses: you get a breath before the (re)take. */
-  goToBlock(i: number, animate = true): void {
-    const target = this.tops[i] ?? 0;
-    // In voice mode you just start talking again: no pause, but the text
-    // waits (speed 0) until it hears you.
-    if (!this.voice) this.pause();
-    else this.holding = true;
-    this.current = i;
-    const word = this.blockWord[i] ?? 0;
-    this.clearHeard();
-    this.run = { section: -1, start: 0, word: 0, last: -1, lastAt: 0, done: false }; // a jump: no run in progress
-    this.highlight(word - 1);
-    this.voiceWord = -1;
-    this.callbacks.onSeek?.(word);
-    if (animate) {
-      this.tween = { from: this.pos, to: target, start: this.win.performance.now() };
-    } else {
-      this.tween = null;
-      this.pos = target;
-    }
-    this.updateRead();
-    this.updateHud();
-  }
+  // ── Actions ────────────────────────────────────────────────────────────
 
   /**
-   * Where you start speaking in section `n`: its first block with words to
-   * say. An unspoken heading (or a line with only a margin note) is skipped,
-   * so the eye line lands where you begin, with the heading just above.
+   * Do what an action means in this prompter. Every input comes through
+   * here (see controls.ts); `source` only changes the feedback.
    */
-  private startBlock(n: number): number {
-    const sec = this.script.sections[n];
-    if (!sec) return 0;
-    const blocks = this.script.blocks;
-    for (let i = sec.firstBlock; i < blocks.length; i++) {
-      const b = blocks[i]!;
-      if (b.section !== n) break;
-      if (b.type !== "separator" && spokenWords(b, this.settings) > 0) return i;
-    }
-    return sec.firstBlock;
-  }
-
-  goToSection(n: number): void {
-    const sec = this.script.sections[n];
-    if (!sec) return;
-    this.goToBlock(this.startBlock(n));
-    // Count the section (and restart its timer, also for a retake) when the
-    // jump arrives, not for the sections it slides past.
-    this.jumpTo = n;
-  }
-
-  nextSection(): void {
-    const n = this.currentSection() + 1;
-    if (n < this.script.sections.length) this.goToSection(n);
-    else this.toast("Last section");
-  }
-
-  /**
-   * Like "previous track" on a music player: if you're well into a section,
-   * go back to its start (a retake); if you're at the start, go one further.
-   */
-  prevSection(): void {
-    const n = this.currentSection();
-    const start = this.tops[this.startBlock(n)] ?? 0;
-    const target = this.pos - start > this.lineHeightPx() ? n : n - 1;
-    this.goToSection(Math.max(0, target));
-  }
-
-  /** One line forward (n = 1) or back (n = -1). */
-  lines(n: number): void {
-    this.nudge(n * this.lineHeightPx());
-  }
-
-  nudge(px: number): void {
-    const from = this.tween?.to ?? this.pos;
-    const to = Math.max(0, Math.min(this.total, from + px));
-    this.tween = { from: this.pos, to, start: this.win.performance.now() };
-  }
-
-  adjustWpm(delta: number): void {
-    const wpm = Math.max(40, Math.min(400, this.settings.wpm + delta));
-    this.settings = { ...this.settings, wpm };
-    this.callbacks.onWpmChange?.(wpm);
-    this.toast(`${wpm} wpm`);
-    this.updateHud();
-  }
-
-  toggleHud(): void {
-    this.hud.hidden = !this.hud.hidden;
-  }
-
-  /** Fullscreen just the stage: no tab bar, no title bar. */
-  toggleFullscreen(): void {
-    if (this.doc.fullscreenElement) void this.doc.exitFullscreen();
-    else void this.stage.requestFullscreen();
-  }
-
-  /** Returns true when the key was handled. */
-  handleKey(e: KeyboardEvent): boolean {
-    if (e.metaKey || e.ctrlKey || e.altKey) return false;
-    // Escape pauses, and still does its usual job (leaving fullscreen, ...).
-    if (e.key === "Escape") {
-      if (this.playing) this.pause();
-      return false;
-    }
-    const line = this.lineHeightPx();
-    switch (e.key) {
-      case " ":
-        this.toggle();
+  perform(action: Action, source: Source = "key"): void {
+    const t = this.transport;
+    switch (action) {
+      case "toggle":
+        t.toggle();
         break;
-      case "n":
-      case "N":
-        this.nextSection();
+      case "play":
+        t.play();
         break;
-      case "p":
-      case "P":
-        this.prevSection();
+      case "pause":
+        t.pause();
         break;
-      case "ArrowDown":
-        this.nudge(line);
+      case "next":
+        if (!t.nextSection()) this.toast("Last section");
         break;
-      case "ArrowUp":
-        this.nudge(-line);
+      case "prev":
+        t.prevSection();
         break;
-      case "PageDown":
-        this.nudge(this.rotor.clientHeight / 2);
+      case "first":
+        t.goToSection(0);
         break;
-      case "PageUp":
-        this.nudge(-this.rotor.clientHeight / 2);
+      case "last":
+        t.lastSection();
         break;
-      case "+":
-      case "=":
-        this.adjustWpm(10);
+      case "faster":
+        t.adjustWpm(10);
         break;
-      case "-":
-      case "_":
-        this.adjustWpm(-10);
+      case "slower":
+        t.adjustWpm(-10);
         break;
-      case "Home":
-        this.goToSection(0);
+      case "lineDown":
+        t.lines(1);
         break;
-      case "End":
-        this.goToSection(this.script.sections.length - 1);
+      case "lineUp":
+        t.lines(-1);
         break;
-      case "h":
-      case "H":
-        this.toggleHud();
+      case "pageDown":
+        t.nudge(this.rotor.clientHeight / 2);
         break;
-      case "f":
-      case "F":
-        this.toggleFullscreen();
+      case "pageUp":
+        t.nudge(-this.rotor.clientHeight / 2);
         break;
-      case "v":
-      case "V":
-        this.callbacks.onToggleVoice?.();
+      case "toggleHud":
+        this.hud.hidden = !this.hud.hidden;
         break;
-      case "r":
-      case "R":
-        this.callbacks.onResetVoice?.();
+      case "fullscreen":
+        // Just the stage: no tab bar, no title bar.
+        if (this.doc.fullscreenElement) void this.doc.exitFullscreen();
+        else void this.stage.requestFullscreen();
         break;
-      case "d":
-      case "D":
+      case "diagnostics":
         this.toggleDiag();
         break;
-      default:
-        return false;
+      case "toggleVoice":
+      case "resetVoice":
+        return; // the plugin's (controls.ts: PLUGIN_ACTIONS)
     }
-    e.preventDefault();
-    return true;
+    this.events.emit("action", { action, source });
+    // A spoken direction gets a word of feedback: you can't see a key press.
+    if (source === "voice") this.toast(`→ ${actionName(action)}`);
+  }
+
+  /** Jump to block `i` (opening at the editor's cursor). */
+  goToBlock(i: number, animate = true): void {
+    this.transport.goToBlock(i, animate);
   }
 
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault();
-    this.tween = null;
-    this.pos = Math.max(0, Math.min(this.total, this.pos + e.deltaY));
+    this.transport.scrollBy(e.deltaY);
   };
+
+  // ── State, for the view ────────────────────────────────────────────────
+
+  get isPlaying(): boolean {
+    return this.transport.playing;
+  }
+
+  get isHolding(): boolean {
+    return this.transport.holding;
+  }
+
+  get section(): number {
+    return this.transport.section;
+  }
+
+  get voiceMode(): boolean {
+    return this.transport.voice;
+  }
+
+  sectionTitle(n: number): string {
+    return this.script.sections[n]?.title ?? "";
+  }
+
+  /** Word numbers [from, to) of section `n`. */
+  sectionRange(n: number): [number, number] {
+    return this.transport.sectionRange(n);
+  }
 
   // ── Voice mode ─────────────────────────────────────────────────────────
 
   /** Voice tracking on/off. While on, Space pauses/resumes following. */
   setVoice(active: boolean): void {
-    if (active === this.voice) return;
-    this.voice = active;
+    if (active === this.transport.voice) return;
     this.stage.toggleAttribute("data-voice", active);
+    this.transport.setVoice(active);
     if (active) {
-      this.holding = true; // wait for the first words
-      this.steer = 1;
-      this.play();
       this.highlight(this.marked); // place the spotlight before the first word is heard
     } else {
-      this.pause();
       this.clearHeard();
       this.highlight(-1);
-      this.voiceWord = -1;
     }
     this.updateHud();
   }
 
   /** The voice process says you're saying word `i`. */
   followWord(i: number): void {
-    if (!this.voice || !this.playing || !this.wordEls[i]) return;
-    const at = this.win.performance.now();
-    this.trackRun(i, at);
-    if (i < this.marked) {
-      this.clearHeard(); // a retake: nothing stays coloured
-    } else if (this.settings.heardHold > 0) {
-      for (let w = Math.max(0, this.marked + 1); w <= i; w++) {
-        this.wordEls[w]?.setAttribute("data-heard", "");
-        this.heard.push({ word: w, at });
-      }
-    }
-    this.highlight(i);
-    this.voiceWord = i;
-    this.lastHeardAt = at;
-    if (this.holding) {
-      this.holding = false; // heard you: go on, easing up to speed
-      this.playStart = at;
-      this.updateHud();
-    }
+    this.transport.heard(i);
+  }
+
+  /** The microphone level, from the voice process (4× a second). */
+  setLevel(rms: number): void {
+    this.transport.level(rms);
   }
 
   setVoiceInfo(text: string): void {
@@ -1153,7 +745,7 @@ export class Prompter {
     // Spotlight: the words right after the last one heard, where you'll be
     // speaking any moment. (A handful of elements: clear and set again.)
     for (const el of this.stage.querySelectorAll("[data-next]")) el.removeAttribute("data-next");
-    if (this.voice) {
+    if (this.transport.voice) {
       for (let w = now + 1; w <= now + this.settings.nextWords; w++) {
         this.wordEls[w]?.setAttribute("data-next", "");
       }
@@ -1164,8 +756,9 @@ export class Prompter {
   // ── Status display ─────────────────────────────────────────────────────
 
   private updateRead(): void {
-    this.els.forEach((el, i) => el.toggleAttribute("data-read", i < this.current));
-    for (const n of this.notes) n.el.toggleAttribute("data-read", n.block < this.current);
+    const current = this.transport.block;
+    this.els.forEach((el, i) => el.toggleAttribute("data-read", i < current));
+    for (const n of this.notes) n.el.toggleAttribute("data-read", n.block < current);
   }
 
   /** Voice tracking is switched on but not ready: the light shows amber. */
@@ -1175,13 +768,8 @@ export class Prompter {
   }
 
   private updateLight(): void {
-    const state = this.voiceWaiting
-      ? "standby"
-      : !this.playing
-        ? "paused"
-        : this.voice && this.holding
-          ? "hold"
-          : "on";
+    const t = this.transport;
+    const state = this.voiceWaiting ? "standby" : !t.playing ? "paused" : t.holding ? "hold" : "on";
     if (this.lightEl.dataset.state === state) return;
     this.lightEl.dataset.state = state;
     this.lightEl.setAttribute(
@@ -1196,17 +784,18 @@ export class Prompter {
   }
 
   private updateHud(): void {
+    const t = this.transport;
     this.updateLight();
-    const n = this.currentSection();
+    const n = t.section;
     const total = this.script.sections.length;
     const title = this.script.sections[n]?.title ?? "";
-    const state = !this.playing ? "❚❚" : this.voice && this.holding ? "◌ waiting for you" : "▶";
-    const mode = this.voice ? "🎙 voice" : `${this.settings.wpm} wpm`;
+    const state = !t.playing ? "❚❚" : t.holding ? "◌ waiting for you" : "▶";
+    const mode = t.voice ? "🎙 voice" : `${this.settings.wpm} wpm`;
     const info = this.voiceInfo ? `  ·  ${this.voiceInfo}` : "";
     const normally = this.lengths[n];
     const timer =
       this.settings.showSectionTimer && normally !== undefined
-        ? `  ·  ${formatDuration(this.elapsed)} · normally ${formatDuration(normally)}`
+        ? `  ·  ${formatDuration(t.elapsed)} · normally ${formatDuration(normally)}`
         : "";
     this.hud.textContent = `${state}  ${mode}  ·  ${n + 1}/${total}  ${title}${timer}${info}`;
   }

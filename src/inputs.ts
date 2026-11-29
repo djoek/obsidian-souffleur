@@ -10,26 +10,7 @@
 // Keys work while the prompter window has focus. MIDI works regardless of
 // focus: handy for a foot switch while you look at the camera.
 
-export type Action =
-  | "toggle"
-  | "next"
-  | "prev"
-  | "faster"
-  | "slower"
-  | "lineDown"
-  | "lineUp"
-  | "resetVoice";
-
-export const ACTIONS: { id: Action; name: string }[] = [
-  { id: "toggle", name: "Play / pause" },
-  { id: "next", name: "Next section" },
-  { id: "prev", name: "Previous section / retake" },
-  { id: "faster", name: "Faster" },
-  { id: "slower", name: "Slower" },
-  { id: "lineDown", name: "One line down" },
-  { id: "lineUp", name: "One line up" },
-  { id: "resetVoice", name: "Reset voice matching" },
-];
+import { ACTIONS, type Action } from "./controls";
 
 export interface Binding {
   action: Action;

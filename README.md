@@ -77,9 +77,10 @@ treats it as a new plugin:
 | D | Diagnostics: frame rate, position, window state |
 | Mouse wheel | Scroll by hand |
 
-Play/pause, next, previous, faster and slower are also Obsidian commands, so
-you can give them hotkeys that work from the main window, or trigger them from
-a Stream Deck that sends those hotkeys.
+Play/pause, Play, Pause, next, previous, first and last section, faster,
+slower, one line down or up, voice tracking on/off and reset voice matching are
+also Obsidian commands, so you can give them hotkeys that work from the main
+window, or trigger them from a Stream Deck that sends those hotkeys.
 
 If the text doesn't scroll in macOS full screen (the green button), press **D**:
 `raf` counts normal animation frames and `timer` counts frames from the
@@ -89,8 +90,10 @@ the text doesn't, please report what the overlay says.
 ## Pedals, clickers and MIDI
 
 *Settings → Pedals, clickers and MIDI* lists the actions you can give your own
-input: play/pause, next section, previous section (retake), faster, slower, one
-line down or up, and reset voice matching. Press **Learn**, then the pedal:
+input: play/pause, play, pause, next section, previous section (retake),
+first and last section, faster, slower, one line down or up, voice tracking
+on/off, and reset voice matching. Separate Play and Pause suit a pedal with two
+switches, or a tool that must know the state it leaves the prompter in. Press **Learn**, then the pedal:
 
 - **A key:** foot pedals and presentation clickers act as keyboards. Works
   while the prompter window is active, and replaces that key's built-in action
@@ -339,9 +342,24 @@ Jumping (N, P, Home, End) always pauses, so you get a breath before the take.
 bun install
 bun run dev        # the engine in a browser page, with dev/sample.md
 bun run watch      # rebuild main.js on every change
-bun test           # parser tests
+bun test           # unit tests (parser, transport, ...)
 bun run typecheck
 ```
+
+How the code is layered, so each thing is done in one place:
+
+- **Controls** (`src/controls.ts`): the list of actions. Every input becomes an
+  action and goes through one `dispatch`: the prompter's keys, Obsidian
+  commands, learned keys, MIDI.
+- **Transport** (`src/transport.ts`): movement, with no DOM. Paused or playing;
+  while playing it can hold (speed 0, voice mode). Speed is your wpm × the block
+  type × smooth start × steering. Auto-scroll and voice are two policies on it.
+  Tested in `test/transport.test.ts` with a fake layout and clock.
+- **Events** (`src/events.ts`): what happened (play, pause, hold, resume,
+  section, section done, seek, heard, action). The view turns them into
+  lifecycle hooks, run notes and messages to the voice process.
+- **Prompter** (`src/prompter.ts`): renders the text, highlights, status bar
+  and light from the transport's state.
 
 ### Releasing
 

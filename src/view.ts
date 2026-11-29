@@ -68,27 +68,30 @@ export class PrompterView extends ItemView {
 
   async onOpen(): Promise<void> {
     this.contentEl.empty();
-    this.prompter = new Prompter(this.contentEl, this.settings(), {
-      onWpmChange: (wpm) => {
-        // A note that sets its own speed keeps +/− to this session.
-        if (this.overrides.settings.wpm === undefined) {
-          void this.plugin.updateSettings({ wpm }, false);
-        }
-      },
-      onScript: (words, word, sections) =>
-        this.plugin.voice?.sendScript(words, word, this.language(), sections),
-      onSeek: (word) => this.plugin.voice?.seek(word),
-      onToggleVoice: () => void this.plugin.toggleVoice(),
-      onResetVoice: () => this.plugin.resetVoice(),
-      onListening: (on) => {
-        this.plugin.setListening(on);
-        this.hook(on ? "play" : "pause");
-      },
-      onSection: (section) => this.hook("section", { section }),
-      onSectionDone: (section, seconds, words) => {
-        void this.noteRun(section, seconds, words);
-        this.hook("sectionDone", { section, seconds, wpm: seconds > 0 ? (words / seconds) * 60 : 0 });
-      },
+    const p = new Prompter(this.contentEl, this.settings());
+    this.prompter = p;
+    // What happens in the prompter, to the rest of the world.
+    const e = p.events;
+    e.on("wpm", (wpm) => {
+      // A note that sets its own speed keeps +/− to this session.
+      if (this.overrides.settings.wpm === undefined) void this.plugin.updateSettings({ wpm }, false);
+    });
+    e.on("script", ({ words, word, sections }) =>
+      this.plugin.voice?.sendScript(words, word, this.language(), sections),
+    );
+    e.on("seek", (word) => this.plugin.voice?.seek(word));
+    e.on("play", () => {
+      this.plugin.setListening(true);
+      this.hook("play");
+    });
+    e.on("pause", () => {
+      this.plugin.setListening(false);
+      this.hook("pause");
+    });
+    e.on("section", (section) => this.hook("section", { section }));
+    e.on("sectionDone", ({ section, seconds, words }) => {
+      void this.noteRun(section, seconds, words);
+      this.hook("sectionDone", { section, seconds, wpm: seconds > 0 ? (words / seconds) * 60 : 0 });
     });
     this.plugin.syncVoice(this);
 
@@ -100,8 +103,7 @@ export class PrompterView extends ItemView {
         if (this.app.workspace.getActiveViewOfType(PrompterView) !== this) return;
         const t = e.target as HTMLElement | null;
         if (t?.isContentEditable || t?.tagName === "INPUT" || t?.tagName === "TEXTAREA") return;
-        // Learned pedal/clicker keys first, so they can override built-in keys.
-        if (this.plugin.handleLearnedKey(e, this) || this.prompter?.handleKey(e)) {
+        if (this.plugin.handleKey(e, this)) {
           e.preventDefault();
           e.stopPropagation();
         }
