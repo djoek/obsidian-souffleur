@@ -71,7 +71,7 @@ treats it as a new plugin:
 | Home / End | First / last section |
 | Esc | Pause (also from the main window, when you go back to editing) |
 | H | Show/hide the status bar |
-| F | Fullscreen on/off (Esc also leaves) |
+| F | Fullscreen on/off, just the prompter (Esc also leaves) |
 | V | Voice tracking on/off |
 | R | Reset voice matching (see below) |
 | D | Diagnostics: frame rate, position, window state |
@@ -81,6 +81,11 @@ Play/pause, Play, Pause, next, previous, first and last section, faster,
 slower, one line down or up, voice tracking on/off and reset voice matching are
 also Obsidian commands, so you can give them hotkeys that work from the main
 window, or trigger them from a Stream Deck that sends those hotkeys.
+
+The green button (or Ctrl+Cmd+F) makes the prompter's window full screen
+instead; Souffleur then hides Obsidian's tab bar and title bar in that window
+too. (The macOS menu bar at the top follows *System Settings → Control Centre →
+Automatically hide and show the menu bar*.)
 
 If the text doesn't scroll in macOS full screen (the green button), press **D**:
 `raf` counts normal animation frames and `timer` counts frames from the

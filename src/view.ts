@@ -9,6 +9,7 @@ import {
 } from "obsidian";
 import { PLUGIN_ACTIONS, actionName, type Action } from "./controls";
 import { noteOverrides, type NoteOverrides } from "./frontmatter";
+import { isFullscreen, windowState } from "./fullscreen";
 import type { HookContext, HookEvent } from "./hooks";
 import type SouffleurPlugin from "./main";
 import { formatDuration } from "./pacing";
@@ -112,6 +113,14 @@ export class PrompterView extends ItemView {
       { capture: true },
     );
 
+    // Full screen by the window (the green button): hide Obsidian's tab bar
+    // and title bar there too, as F does. Only in a prompter's own window;
+    // the main window keeps its tabs.
+    const win = this.contentEl.win;
+    this.registerDomEvent(win, "resize", this.syncChrome);
+    this.registerDomEvent(win.document, "fullscreenchange", this.syncChrome);
+    this.syncChrome();
+
     // Live reload: edit the note in the main window, the prompter follows.
     // "changed" fires once Obsidian has re-read the note's frontmatter;
     // reading on "modify" could still see the old frontmatter.
@@ -160,7 +169,15 @@ export class PrompterView extends ItemView {
     });
   }
 
+  /** Hide Obsidian's bars while this prompter's own window is full screen. */
+  private syncChrome = (): void => {
+    const win = this.contentEl.win;
+    const own = win !== window; // a popout, not the main window
+    win.document.body.classList.toggle("sf-chromeless", own && isFullscreen(windowState(win)));
+  };
+
   async onClose(): Promise<void> {
+    this.contentEl.win.document.body.classList.remove("sf-chromeless");
     this.hook("close");
     this.prompter?.destroy();
     this.prompter = null;

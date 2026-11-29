@@ -360,3 +360,12 @@ progress.sf-download {
   & .sf-why { margin-top: 0.2em; font-style: italic; }
   & .sf-hidden { display: none; }
 }
+
+/* A prompter's own window in full screen (the green button): only the
+   prompter, as with F. Set by the view (src/fullscreen.ts). */
+body.sf-chromeless .titlebar,
+body.sf-chromeless .workspace-tab-header-container,
+body.sf-chromeless .view-header,
+body.sf-chromeless .status-bar {
+  display: none;
+}
