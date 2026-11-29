@@ -11,7 +11,7 @@
 // Position model: the transport's `pos` is the y-coordinate *inside the text*
 // that sits on the eye line; drawing translates the text to line it up.
 
-import { actionName, type Action, type Source } from "./controls";
+import type { Action, Source } from "./controls";
 import { Emitter, type PrompterEvents } from "./events";
 import { formatDuration, sectionLengths } from "./pacing";
 import type { Run, Script } from "./parser";
@@ -661,8 +661,6 @@ export class Prompter {
         return; // the plugin's (controls.ts: PLUGIN_ACTIONS)
     }
     this.events.emit("action", { action, source });
-    // A spoken direction gets a word of feedback: you can't see a key press.
-    if (source === "voice") this.toast(`→ ${actionName(action)}`);
   }
 
   /** Jump to block `i` (opening at the editor's cursor). */

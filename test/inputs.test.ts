@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { actionsFor, cleanBindings, describeInput, keyInput, midiInput } from "../src/inputs";
+import {
+  actionsFor,
+  cleanBindings,
+  cleanPhrase,
+  describeInput,
+  keyInput,
+  midiInput,
+  parsePhrases,
+  voicePhrases,
+} from "../src/inputs";
 
 describe("MIDI messages", () => {
   test("Note On is a press, Note Off and velocity 0 are not", () => {
@@ -155,5 +164,26 @@ describe("MIDI channel choice", () => {
     expect(midiInput([0xb0, 64, 127], cc)).toBe("midi:cc:64"); // ch 1 down
     expect(midiInput([0xb1, 64, 127], cc)).toBe("midi:cc:64"); // ch 2 down: its own press
     expect(midiInput([0xb0, 64, 0], cc)).toBeNull();
+  });
+});
+
+describe("spoken directions", () => {
+  test("a comma-separated field becomes clean phrases", () => {
+    expect(parsePhrases("CUT, Cute,  kat., , KUT, kut")).toEqual(["cut", "cute", "kat", "kut"]);
+    expect(parsePhrases("  Cut  again! ")).toEqual(["cut again"]);
+    expect(cleanPhrase("“Opnieuw.”")).toBe("opnieuw");
+  });
+
+  test("they're bindings like a key or a MIDI note", () => {
+    const bindings = cleanBindings([
+      { action: "pause", input: "voice:kat" },
+      { action: "pause", input: "voice:cut" },
+      { action: "prev", input: "voice:again" },
+      { action: "pause", input: "voice:a,b" }, // commas separate phrases: not one
+    ]);
+    expect(bindings).toHaveLength(3);
+    expect(actionsFor(bindings, "voice:kat")).toEqual(["pause"]);
+    expect(voicePhrases(bindings)).toEqual(["kat", "cut", "again"]);
+    expect(describeInput("voice:kat")).toBe("“kat”");
   });
 });

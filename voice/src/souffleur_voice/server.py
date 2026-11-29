@@ -11,8 +11,12 @@ Plugin → server
   {"type": "device", "name": "..." | null}        switch microphone (null = default)
   {"type": "reset"}                               forget what was heard, start recognition
                                                   afresh (Parakeet re-detects the language)
-  {"type": "listen", "on": bool}                  pause (Space) stops recognition; resuming
-                                                  starts it afresh
+  {"type": "listen", "on": bool, "follow": bool}  pause (Space) stops recognition; resuming
+                                                  starts it afresh. follow false: listen for
+                                                  directions only (paused, with directions set)
+  {"type": "directions", "phrases": [...]}        spoken directions to listen for
+  {"type": "learn", "on": bool}                   learn a direction: the next thing you say
+                                                  after a pause, answered with "learned"
   {"type": "said", "section": n, "from": a, "to": b}
                                                   how what you said differs from words a..b
 
@@ -26,6 +30,9 @@ Server → plugin
   {"type": "said", "section": n, "heard": "..." | null, "marked": "..." | null,
    "changes": [{"script": ..., "said": ...}] | null}
                                                   null: the section wasn't found in what was heard
+  {"type": "direction", "phrase": "...", "heard": "..."}
+                                                  a direction was spoken (phrase as configured)
+  {"type": "learned", "text": "..."}              learn mode: what you said
 """
 
 import asyncio
@@ -43,6 +50,7 @@ from websockets.exceptions import ConnectionClosed
 
 from souffleur_voice.aligner import Aligner
 from souffleur_voice.asr import Recognizer
+from souffleur_voice.directions import Directions, Hit, Word, without
 
 if TYPE_CHECKING:
     from souffleur_voice.audio import Microphone
@@ -51,6 +59,8 @@ from souffleur_voice.said import section_said
 
 log = logging.getLogger("souffleur_voice")
 TICK = 0.25  # seconds between recognition steps
+QUIET_RMS = 0.01  # below this a tick counts as silence (learn mode)
+LEARN_QUIET_TICKS = 3  # this much silence after you spoke ends learning
 
 
 class VoiceServer:
@@ -84,6 +94,16 @@ class VoiceServer:
         # Paused in the prompter: the mic stays open (resuming is instant), but
         # its audio is dropped and the model does nothing.
         self.listening = True
+        # Paused, with directions set: listen for directions only, don't follow.
+        self.follow = True
+        self.directions = Directions(lang=lang)
+        # Directions heard since recognition restarted (their words are kept
+        # out of the matching), and their text this session (kept out of
+        # "said differently").
+        self.hits: list[Hit] = []
+        self.spoken: list[str] = []
+        self.learning = False
+        self.quiet_ticks = 0
         # One thread for all model work.
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asr")
 
@@ -212,17 +232,30 @@ class VoiceServer:
             if not self.mic:
                 continue
             audio = self.mic.read()
-            if audio.size == 0 or not self.listening:
+            if audio.size == 0 or not (self.listening or self.learning):
                 continue
-            await self.send(type="level", rms=round(float(np.sqrt(np.mean(audio**2))), 4))
-            recognizer, aligner = self.recognizer, self.aligner
-            if recognizer is None or aligner is None or self.client is None:
+            rms = float(np.sqrt(np.mean(audio**2)))
+            await self.send(type="level", rms=round(rms, 4))
+            recognizer = self.recognizer
+            if recognizer is None or self.client is None:
                 continue
             try:
-                words = await self.run_in_worker(recognizer.feed, audio)
+                words, timed = await self.run_in_worker(self._recognize, recognizer, audio)
             except Exception:
                 log.exception("Recognition failed; continuing")
                 continue
+            if self.learning:
+                await self._learn_step(timed, rms)
+                continue
+            await self._check_direction(timed)
+            if not self.follow:
+                continue
+            aligner = self.aligner
+            if aligner is None:
+                continue
+            if self.hits and timed:
+                # Directions aren't script: leave their words out.
+                words = [w.text for w in without(timed, self.hits)][-len(words) :] if words else []
             heard = " ".join(words)
             if heard != self.last_heard:
                 self.last_heard = heard
@@ -230,6 +263,45 @@ class VoiceServer:
             moved = aligner.update(normalize_text(heard, aligner.lang))
             if moved is not None:
                 await self.send(type="position", word=moved)
+
+    @staticmethod
+    def _recognize(recognizer: Recognizer, audio: np.ndarray) -> tuple[list[str], list[Word]]:
+        words = recognizer.feed(audio)
+        recent = getattr(recognizer, "recent", None)
+        return words, (recent() if recent else [])
+
+    def _script_near(self) -> list[str]:
+        """The normalized script words around where you are: a direction can't be these."""
+        a = self.aligner
+        if a is None:
+            return []
+        d = self.directions
+        return a.tokens[max(0, a.pos - d.behind) : a.pos + d.ahead]
+
+    async def _check_direction(self, timed: list[Word]) -> None:
+        hit = self.directions.check(timed, self._script_near())
+        if hit is None:
+            return
+        log.info("Direction: %r (heard %r)", hit.phrase, hit.heard)
+        self.hits = [*self.hits[-20:], hit]
+        self.spoken = [*self.spoken[-50:], hit.heard]
+        await self.send(type="direction", phrase=hit.phrase, heard=hit.heard)
+
+    async def _learn_step(self, timed: list[Word], rms: float) -> None:
+        """Learn mode: once you've said something and then been quiet, send it."""
+        self.quiet_ticks = self.quiet_ticks + 1 if rms < QUIET_RMS else 0
+        if not timed or self.quiet_ticks < LEARN_QUIET_TICKS:
+            return
+        # The last utterance: the words after the last clear pause, at most 4.
+        start = 0
+        for i in range(1, len(timed)):
+            if timed[i].start - timed[i - 1].end >= self.directions.pause:
+                start = i
+        text = " ".join(w.text for w in timed[start:][-4:])
+        log.info("Learned %r", text)
+        self.learning = False
+        await self.send(type="learned", text=text)
+        await self.reset_recognizer()
 
     # ── messages ─────────────────────────────────────────────────────────
 
@@ -269,14 +341,31 @@ class VoiceServer:
                 await self.reset_recognizer()
             case "listen":
                 on = bool(msg.get("on", True))
-                if on and not self.listening:
+                follow = on and bool(msg.get("follow", True))
+                if follow and not (self.listening and self.follow):
                     await self.reset_recognizer()  # nothing from the pause is matched
-                if on != self.listening:
-                    log.info("Listening %s", "resumed" if on else "paused")
-                self.listening = on
+                if (on, follow) != (self.listening, self.follow):
+                    log.info(
+                        "Listening %s",
+                        "on" if follow else "for directions only" if on else "paused",
+                    )
+                self.listening, self.follow = on, follow
+            case "directions":
+                phrases = [str(p) for p in msg.get("phrases") or [] if str(p).strip()]
+                self.directions.set_phrases(phrases)
+                log.info("Directions: %s", ", ".join(phrases) or "none")
+            case "learn":
+                self.learning = bool(msg.get("on", True))
+                self.quiet_ticks = 0
+                await self.reset_recognizer()
             case "said" if self.aligner and self.recognizer:
                 a, b = int(msg.get("from", 0)), int(msg.get("to", 0))
                 transcript = await self.run_in_worker(self.recognizer.said)
+                # Directions you gave aren't part of what you said.
+                for heard in reversed(self.spoken):
+                    at = transcript.rfind(heard)
+                    if at >= 0:
+                        transcript = transcript[:at] + transcript[at + len(heard) :]
                 found = section_said(list(self.aligner.words[a:b]), transcript, self.aligner.lang)
                 await self.send(
                     type="said",
@@ -313,6 +402,8 @@ class VoiceServer:
     async def reset_recognizer(self) -> None:
         """After a jump, old heard words would pull us back: forget them."""
         self.last_heard = ""
+        self.directions.reset()  # times start over
+        self.hits = []
         if self.mic:
             self.mic.read()  # drop audio from before the jump
         if self.recognizer:

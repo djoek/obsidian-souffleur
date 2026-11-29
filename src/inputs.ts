@@ -18,7 +18,31 @@ export interface Binding {
 }
 
 const ACTION_IDS = new Set<string>(ACTIONS.map((a) => a.id));
-const INPUT_ID = /^(key:[A-Za-z0-9]+|midi:(note|cc|pc):\d{1,3})$/;
+const INPUT_ID = /^(key:[A-Za-z0-9]+|midi:(note|cc|pc):\d{1,3}|voice:[^,%\n]{1,60})$/;
+
+/**
+ * A spoken direction as stored: lowercase, single spaces, no punctuation at
+ * the ends ("Kat." → "kat"). The voice process compares it its own way too.
+ */
+export function cleanPhrase(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[,%\n]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")
+    .slice(0, 60);
+}
+
+/** "CUT, Cute,  kat," → ["cut", "cute", "kat"]: no empties, no repeats. */
+export function parsePhrases(text: string): string[] {
+  return [...new Set(text.split(",").map(cleanPhrase).filter(Boolean))];
+}
+
+/** The spoken directions in use. */
+export function voicePhrases(bindings: Binding[]): string[] {
+  return [...new Set(bindings.filter((b) => b.input.startsWith("voice:")).map((b) => b.input.slice(6)))];
+}
 
 /** Keep only well-formed bindings (saved data is not trusted blindly). */
 export function cleanBindings(value: unknown): Binding[] {
@@ -77,6 +101,7 @@ const CC_NAMES: Record<number, string> = { 64: "sustain", 65: "portamento", 66: 
 /** "Key B", "MIDI note 64", "MIDI CC 64 (sustain)", "MIDI program 3". */
 export function describeInput(id: string): string {
   const [kind, a, b] = id.split(":");
+  if (kind === "voice") return `“${id.slice(6)}”`;
   if (kind === "key" && a) {
     return "Key " + a.replace(/^Key(?=[A-Z]$)/, "").replace(/^Digit/, "").replace(/^Arrow/, "Arrow ");
   }

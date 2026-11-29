@@ -5,6 +5,7 @@ import json
 
 import numpy as np
 
+from souffleur_voice.directions import Word
 from souffleur_voice.server import VoiceServer
 
 WORDS = ["Hallo", "welkom", "bij", "deze", "video", "vandaag", "vertel", "ik", "je", "waarom"]
@@ -32,6 +33,9 @@ class FakeRecognizer:
 
     def said(self) -> str:
         return "Hallo welkom bij deze clip vandaag vertel ik je waarom"
+
+    def recent(self) -> list[Word]:
+        return []
 
     def feed(self, audio: np.ndarray) -> list[str]:
         self.n += 1
@@ -175,3 +179,81 @@ def test_said_reports_differences():
     (reply,) = asyncio.run(scenario())
     assert reply["changes"] == [{"script": "video", "said": "clip"}]
     assert reply["heard"] == "Hallo welkom bij deze clip vandaag vertel ik je waarom"
+
+
+class SpeakingRecognizer(FakeRecognizer):
+    """Hears a fixed, timed transcript: some script, a pause, then 'Kat.'"""
+
+    def __init__(self, model_id: str = "fake") -> None:
+        super().__init__(model_id)
+        self.timed = [Word("Hallo", 0.0, 0.3), Word("welkom", 0.4, 0.7), Word("Kat.", 2.0, 2.3)]
+
+    def feed(self, audio: np.ndarray) -> list[str]:
+        self.n += 1
+        return [w.text for w in self.timed]
+
+    def recent(self) -> list[Word]:
+        return list(self.timed)
+
+
+def run_listening(server: VoiceServer, seconds: float = 0.1) -> None:
+    async def go() -> None:
+        task = asyncio.create_task(server.listen())
+        await asyncio.sleep(seconds)
+        task.cancel()
+
+    asyncio.run(go())
+
+
+def speaking_server(monkeypatch) -> tuple[VoiceServer, SpeakingRecognizer, FakeClient]:
+    monkeypatch.setattr("souffleur_voice.server.TICK", 0.001)
+    rec = SpeakingRecognizer()
+    server = VoiceServer(lambda model_id: rec, model="fake", device=None)
+    server.mic = FakeMic()  # ty: ignore[invalid-assignment]
+    server.recognizer = rec
+    server.state = "ready"
+    client = FakeClient()
+    server.client = client  # ty: ignore[invalid-assignment]
+    asyncio.run(server.on_message({"type": "script", "words": WORDS}))
+    return server, rec, client
+
+
+def test_a_direction_is_sent_once_and_kept_out_of_matching(monkeypatch):
+    server, _, client = speaking_server(monkeypatch)
+    asyncio.run(server.on_message({"type": "directions", "phrases": ["cut", "kat"]}))
+    run_listening(server)
+    directions = [m for m in client.sent if m["type"] == "direction"]
+    assert directions == [{"type": "direction", "phrase": "kat", "heard": "Kat."}]
+    heard = [m["text"] for m in client.sent if m["type"] == "heard"]
+    assert heard and "Kat." not in heard[-1]
+
+
+def test_paused_with_directions_listens_but_does_not_follow(monkeypatch):
+    server, rec, client = speaking_server(monkeypatch)
+    asyncio.run(server.on_message({"type": "directions", "phrases": ["kat"]}))
+    asyncio.run(server.on_message({"type": "listen", "on": True, "follow": False}))
+    run_listening(server)
+    types = {m["type"] for m in client.sent}
+    assert "direction" in types
+    assert "position" not in types and "heard" not in types
+    assert rec.n > 0
+
+
+def test_learn_sends_what_you_said_after_a_pause(monkeypatch):
+    server, _, client = speaking_server(monkeypatch)
+    monkeypatch.setattr("souffleur_voice.server.QUIET_RMS", 1.0)  # the fake mic counts as quiet
+    asyncio.run(server.on_message({"type": "listen", "on": False}))  # works while paused
+    asyncio.run(server.on_message({"type": "learn", "on": True}))
+    run_listening(server)
+    learned = [m for m in client.sent if m["type"] == "learned"]
+    assert learned == [{"type": "learned", "text": "Kat."}]
+    assert not server.learning
+
+
+def test_directions_are_left_out_of_said(monkeypatch):
+    server, rec, client = speaking_server(monkeypatch)
+    server.spoken = ["kat"]
+    rec.said = lambda: "Hallo welkom bij deze kat video vandaag vertel ik je waarom"  # ty: ignore[invalid-assignment]
+    asyncio.run(server.on_message({"type": "said", "section": 0, "from": 0, "to": len(WORDS)}))
+    (reply,) = [m for m in client.sent if m["type"] == "said"]
+    assert reply["changes"] == []

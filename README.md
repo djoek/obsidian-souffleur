@@ -122,16 +122,17 @@ filters by name and description, and opens folds that match.
 so you can connect other tools (OBS, a recorder, chapter markers) yourself:
 **Open**, **Play**, **Pause**, **Section** (a section starts: scrolled or
 jumped into, a retake, or by voice), **Section done** (voice mode: read to its
-end) and **Close**. The command gets:
+end), **Direction** (a spoken direction was heard) and **Close**. The command gets:
 
 | Variable | Value |
 |---|---|
-| `SOUFFLEUR_EVENT` | `open`, `play`, `pause`, `section`, `sectionDone`, `close` |
+| `SOUFFLEUR_EVENT` | `open`, `play`, `pause`, `section`, `sectionDone`, `direction`, `close` |
 | `SOUFFLEUR_NOTE` | the note's full path on disk |
 | `SOUFFLEUR_SECTION` | the section number, from 1 |
 | `SOUFFLEUR_SECTION_TITLE` | its heading |
 | `SOUFFLEUR_MODE` | `speed` or `voice` |
 | `SOUFFLEUR_SECONDS`, `SOUFFLEUR_WPM` | at *Section done*: the run's time and speed |
+| `SOUFFLEUR_DIRECTION`, `SOUFFLEUR_ACTION` | at *Direction*: the phrase (as you set it) and the action(s) it ran |
 
 For example, a *Play* hook `obs-cmd recording start`, or a *Section* hook that
 appends `$SOUFFLEUR_SECTION_TITLE` with a timestamp to a file for chapter
@@ -420,6 +421,31 @@ real pause: talking off-camera doesn't resume it.
 
 The status bar shows a level meter and the last words heard, so you can see
 that it works.
+
+### Spoken directions
+
+A word or phrase you say works like a pedal or a MIDI note: "cut" pauses,
+"again" goes back to the start of the section for a retake. Set them in
+*Controls → Spoken directions* (folded away): per action, phrases separated
+by commas. Add the ways the speech model hears you, since it may write "cut"
+as *cut*, *kat* or *kut*: **Learn** listens for the next thing you say after a
+pause and adds what it heard. It matches whatever Parakeet writes down, in
+any language.
+
+A phrase only counts when:
+
+- you said it on its own, after a clear pause (about 0.6 s), and it's the last
+  thing you said;
+- it isn't in your script just ahead (the next 15 words) or just behind, so
+  reading "de kat zat op de mat" never pauses;
+- it hasn't counted already: one utterance runs its action once.
+
+When one counts, the prompter shows it ("kat → Pause"), and its words are left
+out of the matching and out of *said differently*. While voice tracking holds
+(after a silence), it's listening, so that's a natural moment for a direction.
+When you pause, Souffleur keeps listening for directions only (it doesn't
+follow the script), so a spoken "play" works too; with no directions set, a
+pause stops recognition altogether, as before.
 
 Parakeet v3 recognises the language from the first things it hears and then
 sticks with it. If it picked the wrong one (or stops following for another

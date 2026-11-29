@@ -29,6 +29,19 @@ describe("hooks", () => {
     expect("SOUFFLEUR_SECONDS" in env).toBe(false);
   });
 
+  test("a direction says which phrase and action", () => {
+    const env = hookEnv("direction", {
+      note: "a.md",
+      section: 0,
+      sectionTitle: "",
+      mode: "voice",
+      direction: "kat",
+      action: "pause",
+    });
+    expect(env.SOUFFLEUR_DIRECTION).toBe("kat");
+    expect(env.SOUFFLEUR_ACTION).toBe("pause");
+  });
+
   test("saved hooks are checked", () => {
     expect(cleanHooks({ play: "obs-cmd recording start", nope: "rm -rf ~", pause: 42 })).toEqual({
       ...NO_HOOKS,

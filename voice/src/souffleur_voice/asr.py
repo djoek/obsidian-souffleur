@@ -9,6 +9,8 @@ from typing import Protocol
 
 import numpy as np
 
+from souffleur_voice.directions import Word
+
 SAMPLE_RATE = 16_000
 log = logging.getLogger("souffleur_voice")
 
@@ -49,6 +51,29 @@ class Recognizer(Protocol):
         across resets, as text."""
         ...
 
+    def recent(self) -> list[Word]:
+        """The last words heard (some seconds' worth), with times in seconds
+        since recognition (re)started. For spoken directions: the pauses
+        between words matter. May be empty if the model has no timings."""
+        ...
+
+
+def tokens_to_words(tokens, offset: float = 0.0) -> list[Word]:  # noqa: ANN001
+    """Model tokens (word pieces; a leading space starts a word) to words."""
+    words: list[Word] = []
+    text, start, end = "", 0.0, 0.0
+    for t in tokens:
+        if t.text.startswith(" ") and text.strip():
+            words.append(Word(text.strip(), start, end))
+            text = ""
+        if not text.strip():
+            start = offset + t.start
+        text += t.text
+        end = offset + t.start + t.duration
+    if text.strip():
+        words.append(Word(text.strip(), start, end))
+    return words
+
 
 def make_recognizer(model_id: str, portable: bool = False) -> Recognizer:
     return ParakeetRecognizer(model_id, portable=portable)
@@ -88,6 +113,8 @@ class ParakeetRecognizer:
         self._history = ""
         self._final = ""
         self._seen = 0
+        # Seconds of audio fed to this stream: places draft-token times.
+        self._fed = 0.0
         self.reset()
 
     def reset(self) -> None:
@@ -97,6 +124,7 @@ class ParakeetRecognizer:
             self._final = ""
             self._seen = 0
             self._stream.__exit__(None, None, None)
+        self._fed = 0.0
         self._stream = self.model.transcribe_stream(
             context_size=self.context, keep_original_attention=self.portable
         ).__enter__()
@@ -107,6 +135,7 @@ class ParakeetRecognizer:
         s = self._stream
         assert s is not None
         s.add_audio(mx.array(audio.astype(np.float32)))
+        self._fed += len(audio) / SAMPLE_RATE
         self._final += "".join(t.text for t in s.finalized_tokens[self._seen :])
         self._final = self._final[-SAID_LIMIT:]
         # Finalized tokens grow forever over an hour of recording; we only ever
@@ -120,6 +149,18 @@ class ParakeetRecognizer:
     def said(self) -> str:
         draft = "".join(t.text for t in self._stream.draft_tokens) if self._stream else ""
         return (self._history + self._final + draft)[-SAID_LIMIT:]
+
+    def recent(self) -> list[Word]:
+        """The draft tokens: the last ~20 s, decoded again on every call, with
+        times from the start of that stretch. That stretch is the last
+        `drop_size` encoder frames of the audio, so it starts about that long
+        before the end of what was fed."""
+        s = self._stream
+        if s is None:
+            return []
+        frame = float(getattr(self.model, "time_ratio", 0.08))
+        span = float(getattr(s, "drop_size", 256)) * frame
+        return tokens_to_words(s.draft_tokens, offset=max(0.0, self._fed - span))
 
     def set_language(self, language: str | None) -> None:
         # Parakeet v3 has no language input: it guesses from the audio.

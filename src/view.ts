@@ -7,6 +7,7 @@ import {
   type ViewStateResult,
   type WorkspaceLeaf,
 } from "obsidian";
+import { PLUGIN_ACTIONS, actionName, type Action } from "./controls";
 import { noteOverrides, type NoteOverrides } from "./frontmatter";
 import type { HookContext, HookEvent } from "./hooks";
 import type SouffleurPlugin from "./main";
@@ -81,11 +82,11 @@ export class PrompterView extends ItemView {
     );
     e.on("seek", (word) => this.plugin.voice?.seek(word));
     e.on("play", () => {
-      this.plugin.setListening(true);
+      this.plugin.syncListening();
       this.hook("play");
     });
     e.on("pause", () => {
-      this.plugin.setListening(false);
+      this.plugin.syncListening();
       this.hook("pause");
     });
     e.on("section", (section) => this.hook("section", { section }));
@@ -127,6 +128,18 @@ export class PrompterView extends ItemView {
         }
       }),
     );
+  }
+
+  /**
+   * A spoken direction: run its actions here (the plugin ran its own, like
+   * voice tracking on/off), say so on screen, and run the Direction hook.
+   */
+  direction(phrase: string, heard: string, actions: Action[]): void {
+    const p = this.prompter;
+    if (!p) return;
+    for (const a of actions) if (!PLUGIN_ACTIONS.has(a)) this.plugin.dispatch(a, "voice", this);
+    p.toast(`${heard.replace(/[.,!?;:]+$/, "")} → ${actions.map(actionName).join(", ")}`);
+    this.hook("direction", { direction: phrase, action: actions.join(",") });
   }
 
   /** Run a lifecycle hook with this prompter's note and section. */

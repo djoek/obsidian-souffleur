@@ -1,4 +1,4 @@
-// Client for the voice process (voice/ in this repo). See voice/src/prompter_voice/server.py
+// Client for the voice process (voice/ in this repo). See voice/src/souffleur_voice/server.py
 // for the message protocol.
 
 import type { Said } from "./runlog";
@@ -21,6 +21,8 @@ export interface VoiceEvents {
   onPosition?: (word: number) => void;
   onHeard?: (text: string) => void;
   onLevel?: (rms: number) => void;
+  /** A spoken direction: `phrase` as configured, `heard` as the model heard it. */
+  onDirection?: (phrase: string, heard: string) => void;
 }
 
 const RETRY_MS = 2000;
@@ -35,6 +37,7 @@ export class VoiceClient {
   private closed = false;
   private devicesWaiting: ((d: VoiceDevice[]) => void)[] = [];
   private saidWaiting = new Map<number, (s: Said | null) => void>();
+  private learnWaiting: ((text: string | null) => void) | null = null;
 
   constructor(
     private url: string,
@@ -109,6 +112,13 @@ export class VoiceClient {
         );
         break;
       }
+      case "direction":
+        this.events.onDirection?.(String(msg.phrase ?? ""), String(msg.heard ?? ""));
+        break;
+      case "learned":
+        this.learnWaiting?.(String(msg.text ?? ""));
+        this.learnWaiting = null;
+        break;
       case "devices": {
         const list = (msg.devices as VoiceDevice[]) ?? [];
         this.devicesWaiting.splice(0).forEach((resolve) => resolve(list));
@@ -143,9 +153,36 @@ export class VoiceClient {
     });
   }
 
-  /** Paused (false): the voice process stops recognising until resumed. */
-  setListening(on: boolean): void {
-    this.send({ type: "listen", on });
+  /** Paused (false): the voice process stops recognising until resumed.
+   * `follow` false: only listen for spoken directions (paused by you). */
+  setListening(on: boolean, follow = on): void {
+    this.send({ type: "listen", on, follow });
+  }
+
+  /** The spoken directions to listen for (as configured, e.g. "kat"). */
+  setDirections(phrases: string[]): void {
+    this.send({ type: "directions", phrases });
+  }
+
+  /** Learn a direction: resolves with the next thing said after a pause,
+   * or null on `cancel()`, a timeout, or when not connected. */
+  learn(timeoutMs = 20_000): Promise<string | null> {
+    if (this.ws?.readyState !== WebSocket.OPEN) return Promise.resolve(null);
+    this.cancelLearn();
+    return new Promise((resolve) => {
+      this.learnWaiting = resolve;
+      this.send({ type: "learn", on: true });
+      window.setTimeout(() => {
+        if (this.learnWaiting === resolve) this.cancelLearn();
+      }, timeoutMs);
+    });
+  }
+
+  cancelLearn(): void {
+    if (!this.learnWaiting) return;
+    this.learnWaiting(null);
+    this.learnWaiting = null;
+    this.send({ type: "learn", on: false });
   }
 
   /** Forget what was heard and start recognition afresh; keeps your place. */

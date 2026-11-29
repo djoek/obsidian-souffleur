@@ -16,7 +16,15 @@ import { PrompterView, VIEW_TYPE } from "./view";
 import { firstFamily, fontStack, installedFonts } from "./fonts";
 import { HOOKS, type HookContext, type HookEvent, cleanHooks, hookEnv } from "./hooks";
 import { ACTIONS, PLUGIN_ACTIONS, type Action, type Source, actionName, keyAction } from "./controls";
-import { actionsFor, cleanBindings, describeInput, keyInput, Midi } from "./inputs";
+import {
+  actionsFor,
+  cleanBindings,
+  describeInput,
+  keyInput,
+  Midi,
+  parsePhrases,
+  voicePhrases,
+} from "./inputs";
 import { VoiceClient, type VoiceState } from "./voice";
 
 export default class SouffleurPlugin extends Plugin {
@@ -29,8 +37,10 @@ export default class SouffleurPlugin extends Plugin {
   voiceDetail = "";
   private level = 0;
   private heard = "";
-  /** False while the prompter is paused: the voice process then rests. */
+  /** False while the prompter is paused: the voice process then rests, or
+   * only listens for spoken directions (`directionsOnly`). */
   private listening = true;
+  private directionsOnly = false;
   /** Called on every voice state change; the settings tab uses this. */
   voiceListeners = new Set<() => void>();
 
@@ -131,12 +141,28 @@ export default class SouffleurPlugin extends Plugin {
     else new Notice(text);
   }
 
-  /** Space in the prompter: pausing stops recognition (no wasted CPU/GPU). */
-  setListening(on: boolean): void {
-    if (on === this.listening) return;
-    this.listening = on;
-    this.voice?.setListening(on);
+  /**
+   * Tell the voice process what to do: follow you while a prompter plays;
+   * while paused, rest, or listen for spoken directions only if any are set
+   * (so "play" can be spoken too). Called on every play and pause.
+   */
+  syncListening(): void {
+    const playing = this.views().some((v) => v.prompter?.isPlaying);
+    const directionsOnly = !playing && voicePhrases(this.settings.bindings).length > 0;
+    if (playing === this.listening && directionsOnly === this.directionsOnly) return;
+    this.listening = playing;
+    this.directionsOnly = directionsOnly;
+    this.voice?.setListening(playing || directionsOnly, playing);
     this.refreshInfo();
+  }
+
+  /** The voice process heard a direction: run its actions, like a pedal. */
+  private onDirection(phrase: string, heard: string): void {
+    const actions = actionsFor(this.settings.bindings, `voice:${phrase}`);
+    if (!actions.length) return;
+    // Voice tracking actions are the plugin's: once, not per prompter.
+    actions.filter((a) => PLUGIN_ACTIONS.has(a)).forEach((a) => this.dispatch(a, "voice"));
+    for (const v of this.views()) v.direction(phrase, heard, actions);
   }
 
   /** Forget what was heard; recognition starts afresh (and re-detects the
@@ -205,8 +231,10 @@ export default class SouffleurPlugin extends Plugin {
     this.voice = new VoiceClient(this.settings.voiceUrl, {
       onConnect: () => {
         if (this.settings.voiceDevice) this.voice?.setDevice(this.settings.voiceDevice);
+        this.voice?.setDirections(voicePhrases(this.settings.bindings));
         this.listening = this.views().some((v) => v.prompter?.isPlaying);
-        this.voice?.setListening(this.listening);
+        this.directionsOnly = !this.listening && voicePhrases(this.settings.bindings).length > 0;
+        this.voice?.setListening(this.listening || this.directionsOnly, this.listening);
         this.views().forEach((v) => v.prompter?.announce());
       },
       onState: (state, detail) => {
@@ -220,6 +248,7 @@ export default class SouffleurPlugin extends Plugin {
         this.heard = text;
         this.refreshInfo();
       },
+      onDirection: (phrase, heard) => this.onDirection(phrase, heard),
       onLevel: (rms) => {
         this.level = rms;
         this.views().forEach((v) => v.prompter?.setLevel(rms));
@@ -316,7 +345,11 @@ export default class SouffleurPlugin extends Plugin {
       case "error":
         return `🎙 error: ${this.voiceDetail}`;
       case "ready": {
-        if (!this.listening) return "🎙 paused (Space to listen)";
+        if (!this.listening) {
+          return this.directionsOnly
+            ? "🎙 paused · listening for directions"
+            : "🎙 paused (Space to listen)";
+        }
         // RMS → decibels → 0..5 bars (-60 dB silent, 0 dB loudest).
         const db = 20 * Math.log10(Math.max(this.level, 1e-6));
         const bars = Math.round(Math.max(0, Math.min(5, (db + 60) / 12)));
@@ -372,6 +405,10 @@ export default class SouffleurPlugin extends Plugin {
   async updateSettings(patch: Partial<PrompterSettings>, apply = true): Promise<void> {
     this.settings = { ...this.settings, ...patch };
     await this.saveData(this.settings);
+    if (patch.bindings) {
+      this.voice?.setDirections(voicePhrases(this.settings.bindings));
+      this.syncListening();
+    }
     if (apply) this.views().forEach((v) => v.refreshSettings());
     this.sectionViews().forEach((v) => void v.refresh());
   }
@@ -461,7 +498,9 @@ export class SouffleurSettingTab extends PluginSettingTab {
       });
 
     for (const action of ACTIONS.filter((a) => a.learn)) {
-      const bound = plugin.settings.bindings.filter((b) => b.action === action.id);
+      const bound = plugin.settings.bindings.filter(
+        (b) => b.action === action.id && !b.input.startsWith("voice:"),
+      );
       const row = new Setting(containerEl)
         .setName(action.name)
         .setDesc(bound.length ? bound.map((b) => describeInput(b.input)).join(" · ") : "Not set");
@@ -490,6 +529,69 @@ export class SouffleurSettingTab extends PluginSettingTab {
           });
         }),
       );
+    }
+  }
+
+  /**
+   * Spoken directions: per action, the words that run it, comma-separated.
+   * Learn adds what the speech model hears you say.
+   */
+  private displayDirections(containerEl: HTMLElement): void {
+    const plugin = this.plugin;
+    // Folded: 13 rows most people never need. Search opens it.
+    const fold = containerEl.createEl("details", { cls: "sf-more" });
+    fold.createEl("summary", { text: "Spoken directions" });
+    containerEl = fold;
+    containerEl.createEl("p", {
+      cls: "sf-note-text",
+      text:
+        "Say a word or phrase after a short pause, and it runs an action, like a pedal: " +
+        "for example “cut” for Pause and “again” for Previous section. Separate phrases " +
+        "with commas, and add the ways the speech model hears you (cut, kat, kut): Learn " +
+        "adds what it hears. Works while voice tracking is on; when you pause, it keeps " +
+        "listening for directions only. A phrase that's in the next words of your script " +
+        "doesn't count, so reading never triggers one.",
+    });
+    for (const action of ACTIONS.filter((a) => a.learn)) {
+      const phrases = () =>
+        plugin.settings.bindings
+          .filter((b) => b.action === action.id && b.input.startsWith("voice:"))
+          .map((b) => b.input.slice(6));
+      const save = async (list: string[]) => {
+        const others = plugin.settings.bindings.filter(
+          (b) => !(b.action === action.id && b.input.startsWith("voice:")),
+        );
+        const mine = list.map((p) => ({ action: action.id, input: `voice:${p}` }));
+        await plugin.updateSettings({ bindings: [...others, ...mine] }, false);
+      };
+      let field: { setValue: (v: string) => unknown } | null = null;
+      new Setting(containerEl)
+        .setName(action.name)
+        .setClass("sf-direction")
+        .addText((t) => {
+          field = t;
+          t.setPlaceholder("Not set")
+            .setValue(phrases().join(", "))
+            .onChange((v) => void save(parsePhrases(v)));
+        })
+        .addButton((btn) =>
+          btn.setButtonText("Learn").onClick(async () => {
+            const voice = plugin.voice;
+            if (!voice?.ready) {
+              new Notice("Turn on voice tracking first: Learn uses the speech model.");
+              return;
+            }
+            btn.setButtonText("Pause, then say it…").setCta();
+            const heard = await voice.learn();
+            btn.setButtonText("Learn").removeCta();
+            const phrase = parsePhrases(heard ?? "")[0];
+            if (!phrase) return;
+            const list = [...new Set([...phrases(), phrase])];
+            await save(list);
+            field?.setValue(list.join(", "));
+            new Notice(`“${phrase}” → ${action.name}`);
+          }),
+        );
     }
   }
 
@@ -991,6 +1093,7 @@ export class SouffleurSettingTab extends PluginSettingTab {
         "H status bar · F fullscreen · Esc pause · V voice tracking on/off · R reset voice matching · D diagnostics.",
     });
     this.displayInputs(parent);
+    this.displayDirections(parent);
 
     // ── 6. Advanced: folded away ───────────────────────────────────────────
     section("Advanced");

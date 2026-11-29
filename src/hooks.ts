@@ -3,7 +3,7 @@
 // The command gets what happened as SOUFFLEUR_* environment variables.
 // Hooks are machine-wide: a note's frontmatter can never set them.
 
-export type HookEvent = "open" | "play" | "pause" | "section" | "sectionDone" | "close";
+export type HookEvent = "open" | "play" | "pause" | "section" | "sectionDone" | "direction" | "close";
 
 export const HOOKS: { id: HookEvent; name: string; when: string }[] = [
   { id: "open", name: "Open", when: "The prompter opens a note." },
@@ -15,12 +15,17 @@ export const HOOKS: { id: HookEvent; name: string; when: string }[] = [
     name: "Section done",
     when: "Voice mode: a section was read to its end. Adds SOUFFLEUR_SECONDS and SOUFFLEUR_WPM.",
   },
+  {
+    id: "direction",
+    name: "Direction",
+    when: "A spoken direction was heard. Adds SOUFFLEUR_DIRECTION (the phrase) and SOUFFLEUR_ACTION.",
+  },
   { id: "close", name: "Close", when: "The prompter is closed." },
 ];
 
 export type Hooks = Record<HookEvent, string>;
 
-export const NO_HOOKS: Hooks = { open: "", play: "", pause: "", section: "", sectionDone: "", close: "" };
+export const NO_HOOKS: Hooks = { open: "", play: "", pause: "", section: "", sectionDone: "", direction: "", close: "" };
 
 /** Saved hooks, keeping only known events with string commands. */
 export function cleanHooks(value: unknown): Hooks {
@@ -43,6 +48,9 @@ export interface HookContext {
   mode: "speed" | "voice";
   seconds?: number;
   wpm?: number;
+  /** Direction: the phrase as configured, and the action it ran. */
+  direction?: string;
+  action?: string;
 }
 
 /** The environment variables a hook command gets. Sections count from 1. */
@@ -56,5 +64,7 @@ export function hookEnv(event: HookEvent, ctx: HookContext): Record<string, stri
   };
   if (ctx.seconds !== undefined) env.SOUFFLEUR_SECONDS = String(Math.round(ctx.seconds));
   if (ctx.wpm !== undefined) env.SOUFFLEUR_WPM = String(Math.round(ctx.wpm));
+  if (ctx.direction !== undefined) env.SOUFFLEUR_DIRECTION = ctx.direction;
+  if (ctx.action !== undefined) env.SOUFFLEUR_ACTION = ctx.action;
   return env;
 }
