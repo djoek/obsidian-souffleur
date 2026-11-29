@@ -647,8 +647,26 @@ export class SouffleurSettingTab extends PluginSettingTab {
   /** What's typed in the search box; kept when the page redraws. */
   private query = "";
 
+  /** The element that scrolls the settings page (Obsidian's, around ours). */
+  private scroller(): HTMLElement {
+    let el: HTMLElement | null = this.containerEl;
+    while (el) {
+      const y = getComputedStyle(el).overflowY;
+      if ((y === "auto" || y === "scroll") && el.scrollHeight > el.clientHeight) return el;
+      el = el.parentElement;
+    }
+    return this.containerEl;
+  }
+
   display(): void {
     const { containerEl } = this;
+    // Redrawing (after × or Learn) keeps your place: where you scrolled to,
+    // and which folds were open.
+    const scroller = this.scroller();
+    const scrollTop = scroller.scrollTop;
+    const openFolds = new Set(
+      Array.from(containerEl.querySelectorAll("details[open] > summary"), (el) => el.textContent ?? ""),
+    );
     containerEl.empty();
     containerEl.addClass("sf-settings");
     const s = this.plugin.settings;
@@ -1135,6 +1153,10 @@ export class SouffleurSettingTab extends PluginSettingTab {
     });
 
     this.filter();
+    for (const fold of Array.from(containerEl.querySelectorAll<HTMLDetailsElement>("details"))) {
+      if (openFolds.has(fold.querySelector("summary")?.textContent ?? "")) fold.open = true;
+    }
+    scroller.scrollTop = scrollTop;
   }
 
   /**
