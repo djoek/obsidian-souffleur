@@ -167,7 +167,7 @@ state at a glance, like a camera's tally light:
 - **red:** going
 - **red ring:** following your voice, waiting for you (after a silence, or at
   the start of a section); it goes on when it hears the script
-- **grey ring:** paused by you
+- **grey pause symbol:** paused by you
 - **amber:** voice tracking is on but not ready yet (starting, loading the
   model, or not connected)
 

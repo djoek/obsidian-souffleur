@@ -321,7 +321,20 @@ progress.sf-download {
 }
 .sf-light[data-state="on"] { background: #ff2d2d; box-shadow: 0 0 calc(var(--d) * 0.6) #ff2d2d80; }
 .sf-light[data-state="hold"] { border: calc(var(--d) * 0.18) solid #ff2d2d; }
-.sf-light[data-state="paused"] { border: calc(var(--d) * 0.14) solid #8a8a8a; }
+/* Paused by you: a grey pause symbol, two rounded bars. */
+.sf-light[data-state="paused"] { border-radius: 0; }
+.sf-light[data-state="paused"]::before,
+.sf-light[data-state="paused"]::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 34%;
+  border-radius: calc(var(--d) * 0.08);
+  background: #8a8a8a;
+}
+.sf-light[data-state="paused"]::before { left: 4%; }
+.sf-light[data-state="paused"]::after { right: 4%; }
 .sf-light[data-state="standby"] { background: #ffb020; }
 [hidden].sf-light { display: none; }
 

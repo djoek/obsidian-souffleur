@@ -687,7 +687,7 @@ export class SouffleurSettingTab extends PluginSettingTab {
     toggle(
       "Status light",
       "showLight",
-      "A dot top right, like a camera's tally light: red while going, a red ring while waiting for you (voice), a grey ring when paused, amber while voice tracking isn't ready yet.",
+      "A dot top right, like a camera's tally light: red while going, a red ring while waiting for you (voice), a grey pause symbol when paused, amber while voice tracking isn't ready yet.",
     );
     toggle("Show status bar", "showHud", "Toggle in the prompter with H.");
     toggle(
