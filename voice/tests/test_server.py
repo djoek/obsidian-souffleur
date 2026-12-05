@@ -4,6 +4,7 @@ import asyncio
 import json
 
 import numpy as np
+import pytest
 
 from souffleur_voice.directions import Word
 from souffleur_voice.server import VoiceServer
@@ -13,9 +14,26 @@ WORDS = ["Hallo", "welkom", "bij", "deze", "video", "vandaag", "vertel", "ik", "
 
 class FakeMic:
     name = "Fake mic"
+    closed = False
+
+    def close(self) -> None:
+        self.closed = True
 
     def read(self) -> np.ndarray:
         return np.full(4000, 0.1, dtype=np.float32)
+
+
+@pytest.fixture(autouse=True)
+def fake_microphone(monkeypatch):
+    """Opening the microphone opens a fake one, and counts how often."""
+    opened: list[str | None] = []
+
+    def open_mic(self: VoiceServer, name: str | None) -> None:
+        opened.append(name)
+        self.mic = FakeMic()  # ty: ignore[invalid-assignment]
+
+    monkeypatch.setattr(VoiceServer, "open_mic", open_mic)
+    return opened
 
 
 class FakeRecognizer:
@@ -67,6 +85,7 @@ def test_listen_sends_positions(monkeypatch):
         server.client = client  # ty: ignore[invalid-assignment]
         await server.on_message({"type": "script", "words": WORDS, "word": 0})
         assert rec.resets == 1
+        await server.on_message({"type": "listen", "on": True})
         task = asyncio.create_task(server.listen())
         await asyncio.sleep(0.2)
         task.cancel()
@@ -215,6 +234,7 @@ def speaking_server(monkeypatch) -> tuple[VoiceServer, SpeakingRecognizer, FakeC
     client = FakeClient()
     server.client = client  # ty: ignore[invalid-assignment]
     asyncio.run(server.on_message({"type": "script", "words": WORDS}))
+    asyncio.run(server.on_message({"type": "listen", "on": True}))
     return server, rec, client
 
 
@@ -257,3 +277,72 @@ def test_directions_are_left_out_of_said(monkeypatch):
     asyncio.run(server.on_message({"type": "said", "section": 0, "from": 0, "to": len(WORDS)}))
     (reply,) = [m for m in client.sent if m["type"] == "said"]
     assert reply["changes"] == []
+
+
+def test_the_microphone_is_open_only_while_listening(fake_microphone):
+    """macOS shows the microphone in use whenever it's open: only then."""
+
+    async def scenario() -> list[str]:
+        server = VoiceServer(FakeRecognizer, model="fake", device=None)
+        server.client = FakeClient()  # ty: ignore[invalid-assignment]
+        steps = []
+        mic = lambda: "open" if server.mic else "closed"  # noqa: E731
+        await server.start()
+        steps.append(f"started: {mic()}")
+        await server.on_message({"type": "listen", "on": True})
+        steps.append(f"playing: {mic()}")
+        await server.on_message({"type": "listen", "on": False})
+        steps.append(f"paused: {mic()}")
+        await server.on_message({"type": "listen", "on": True, "follow": False})
+        steps.append(f"paused, directions: {mic()}")
+        await server.on_message({"type": "listen", "on": False})
+        await server.on_message({"type": "learn", "on": True})
+        steps.append(f"learning: {mic()}")
+        await server.on_message({"type": "learn", "on": False})
+        steps.append(f"learning cancelled: {mic()}")
+        await server.on_message({"type": "device", "name": "USB mic"})
+        steps.append(f"microphone chosen while paused: {mic()}")
+        await server.on_message({"type": "listen", "on": True})
+        steps.append(f"playing again: {mic()}")
+        return steps
+
+    assert asyncio.run(scenario()) == [
+        "started: closed",
+        "playing: open",
+        "paused: closed",
+        "paused, directions: open",
+        "learning: open",
+        "learning cancelled: closed",
+        "microphone chosen while paused: closed",
+        "playing again: open",
+    ]
+    # The chosen microphone is the one opened next.
+    assert fake_microphone[-1] == "USB mic"
+
+
+def test_no_prompter_no_microphone():
+    async def scenario() -> bool:
+        server = VoiceServer(FakeRecognizer, model="fake", device=None)
+        await server.on_message({"type": "listen", "on": True})  # not connected
+        return server.mic is None
+
+    assert asyncio.run(scenario())
+
+
+def test_a_microphone_problem_is_reported(monkeypatch):
+    def broken(self: VoiceServer, name: str | None) -> None:
+        raise OSError("no such device")
+
+    monkeypatch.setattr(VoiceServer, "open_mic", broken)
+
+    async def scenario() -> dict:
+        server = VoiceServer(FakeRecognizer, model="fake", device=None)
+        client = FakeClient()
+        server.client = client  # ty: ignore[invalid-assignment]
+        await server.start()
+        await server.on_message({"type": "listen", "on": True})
+        return client.sent[-1]
+
+    status = asyncio.run(scenario())
+    assert status["state"] == "error"
+    assert "no such device" in status["error"]

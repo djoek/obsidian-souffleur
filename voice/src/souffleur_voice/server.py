@@ -95,9 +95,12 @@ class VoiceServer:
         self.state = "loading"
         self.error: str | None = None
         self.last_heard = ""
-        # Paused in the prompter: the mic stays open (resuming is instant), but
+        # Whether to listen, as the plugin says (playing, or listening for
+        # directions). The microphone is only open while listening or learning
+        # (sync_mic), so macOS shows it in use only then. Off until a prompter
+        # says otherwise.
         # its audio is dropped and the model does nothing.
-        self.listening = True
+        self.listening = False
         # Paused, with directions set: listen for directions only, don't follow.
         self.follow = True
         self.directions = Directions(lang=lang)
@@ -133,7 +136,7 @@ class VoiceServer:
         return dict(
             type="status",
             state=self.state,
-            device=self.mic.name if self.mic else None,
+            device=self.mic.name if self.mic else self.device_name,
             model=self.model_id,
             error=self.error,
             progress=(
@@ -182,15 +185,32 @@ class VoiceServer:
                 await self.send_status()
             await asyncio.sleep(0.25)
 
+    def close_mic(self) -> None:
+        if self.mic:
+            self.mic.close()
+            self.mic = None
+            log.info("Microphone closed")
+
+    async def sync_mic(self) -> None:
+        """Open the microphone only while it's needed: listening (playing, or
+        directions while paused) or learning, with a prompter connected.
+        A microphone problem is reported, and doesn't stop anything else."""
+        want = (self.listening or self.learning) and self.client is not None
+        if want and self.mic is None:
+            try:
+                self.open_mic(self.device_name)
+                self.error = None
+                if self.recognizer:
+                    self.state = "ready"
+            except Exception as e:
+                self.state, self.error = "error", f"Microphone: {e}"
+                log.warning("Could not open microphone: %s", e)
+            await self.send_status()
+        elif not want and self.mic is not None:
+            self.close_mic()
+
     async def start(self) -> None:
         self.loop = asyncio.get_running_loop()
-        # A microphone problem shouldn't stop the model from downloading:
-        # you can pick another microphone in the settings later.
-        try:
-            self.open_mic(self.device_name)
-        except Exception as e:
-            self.error = f"Microphone: {e}"
-            log.warning("Could not open microphone: %s", e)
         await self.load_model(self.model_id)
 
     async def _download(self, model_id: str) -> None:
@@ -225,7 +245,7 @@ class VoiceServer:
                 recognizer = await self.run_in_worker(self.make_recognizer, model_id)
                 await self.run_in_worker(recognizer.set_language, self.language)
                 self.recognizer = recognizer
-                self.state = "ready" if self.mic else "error"
+                self.state = "ready"
                 log.info("Ready: %s", model_id)
             except Exception as e:  # report to the plugin instead of dying
                 self.state, self.error = "error", str(e)
@@ -308,6 +328,7 @@ class VoiceServer:
         self.learning = False
         await self.send(type="learned", text=text)
         await self.reset_recognizer()
+        await self.sync_mic()
 
     # ── messages ─────────────────────────────────────────────────────────
 
@@ -324,6 +345,8 @@ class VoiceServer:
         finally:
             if self.client is ws:
                 self.client = None
+                self.listening = self.learning = False
+                self.close_mic()
                 log.info("Prompter disconnected")
 
     async def on_message(self, msg: dict[str, Any]) -> None:
@@ -356,6 +379,7 @@ class VoiceServer:
                         "on" if follow else "for directions only" if on else "paused",
                     )
                 self.listening, self.follow = on, follow
+                await self.sync_mic()
             case "directions":
                 phrases = [str(p) for p in msg.get("phrases") or [] if str(p).strip()]
                 self.directions.set_phrases(phrases)
@@ -367,6 +391,7 @@ class VoiceServer:
                 self.learning = bool(msg.get("on", True))
                 self.quiet_ticks = 0
                 await self.reset_recognizer()
+                await self.sync_mic()
             case "said" if self.aligner and self.recognizer:
                 a, b = int(msg.get("from", 0)), int(msg.get("to", 0))
                 transcript = await self.run_in_worker(self.recognizer.said)
@@ -396,14 +421,16 @@ class VoiceServer:
                     current=self.mic.name if self.mic else None,
                 )
             case "device":
-                try:
-                    self.open_mic(msg.get("name") or None)
-                    self.error = None
-                    if self.recognizer:
-                        self.state = "ready"
-                except Exception as e:
-                    self.error = str(e)
-                    log.warning("Could not open %r: %s", msg.get("name"), e)
+                # Remembered; opened now only if the microphone is in use.
+                self.device_name = msg.get("name") or None
+                if self.mic:
+                    try:
+                        self.open_mic(self.device_name)
+                        self.error = None
+                    except Exception as e:
+                        self.mic = None
+                        self.error = str(e)
+                        log.warning("Could not open %r: %s", self.device_name, e)
                 await self.send_status()
             case other:
                 log.debug("Ignored message %r", other)

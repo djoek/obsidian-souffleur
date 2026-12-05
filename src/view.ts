@@ -181,6 +181,8 @@ export class PrompterView extends ItemView {
     this.hook("close");
     this.prompter?.destroy();
     this.prompter = null;
+    // The last prompter closed: stop listening (the microphone closes).
+    window.setTimeout(() => this.plugin.syncListening(), 0);
   }
 
   getState(): Record<string, unknown> {

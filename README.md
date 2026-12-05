@@ -401,6 +401,11 @@ speech recognition on Apple Silicon. Nothing leaves your Mac.
 3. Allow microphone access when macOS asks.
 4. Choose your **Microphone**, and open the prompter.
 
+The microphone is only open while Souffleur listens: while a prompter plays
+in voice mode, while it's paused with spoken directions set, and while
+**Learn** waits for a direction. Otherwise it's closed, and macOS doesn't show
+it in use. Starting to listen opens it again, which takes a moment.
+
 The process stops by itself when Obsidian is gone (it checks every 2 s, so
 also after a crash or a quit that skipped unloading plugins). A newly started
 process asks an older one on the same port to quit and takes over, so a

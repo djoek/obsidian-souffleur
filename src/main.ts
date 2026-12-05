@@ -151,13 +151,25 @@ export default class SouffleurPlugin extends Plugin {
    * (so "play" can be spoken too). Called on every play and pause.
    */
   syncListening(): void {
-    const playing = this.views().some((v) => v.prompter?.isPlaying);
-    const directionsOnly = !playing && voicePhrases(this.settings.bindings).length > 0;
+    const { playing, directionsOnly } = this.listenState();
     if (playing === this.listening && directionsOnly === this.directionsOnly) return;
     this.listening = playing;
     this.directionsOnly = directionsOnly;
     this.voice?.setListening(playing || directionsOnly, playing);
     this.refreshInfo();
+  }
+
+  /**
+   * Follow while a prompter plays. Directions only while a prompter is open
+   * and paused, with directions set. No prompter open: not listening at all,
+   * so the microphone is closed.
+   */
+  private listenState(): { playing: boolean; directionsOnly: boolean } {
+    const views = this.views();
+    const playing = views.some((v) => v.prompter?.isPlaying);
+    const directionsOnly =
+      !playing && views.length > 0 && voicePhrases(this.settings.bindings).length > 0;
+    return { playing, directionsOnly };
   }
 
   /** The voice process heard a direction: run its actions, like a pedal. */
@@ -236,9 +248,10 @@ export default class SouffleurPlugin extends Plugin {
       onConnect: () => {
         if (this.settings.voiceDevice) this.voice?.setDevice(this.settings.voiceDevice);
         this.voice?.setDirections(voicePhrases(this.settings.bindings));
-        this.listening = this.views().some((v) => v.prompter?.isPlaying);
-        this.directionsOnly = !this.listening && voicePhrases(this.settings.bindings).length > 0;
-        this.voice?.setListening(this.listening || this.directionsOnly, this.listening);
+        const { playing, directionsOnly } = this.listenState();
+        this.listening = playing;
+        this.directionsOnly = directionsOnly;
+        this.voice?.setListening(playing || directionsOnly, playing);
         this.views().forEach((v) => v.prompter?.announce());
       },
       onState: (state, detail) => {
