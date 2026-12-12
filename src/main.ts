@@ -253,7 +253,12 @@ export default class SouffleurPlugin extends Plugin {
       this.views().forEach((v) => this.syncVoice(v));
       return;
     }
-    if (this.settings.voiceCommand.trim()) this.startProcess(this.settings.voiceCommand);
+    // Resolve only the stock command at launch. Keep saved settings portable on rollback.
+    const command = this.settings.voiceCommand.trim();
+    const version = this.manifest.version;
+    if (command) this.startProcess(command === VOICE_COMMAND && /^\d+\.\d+\.\d+-beta\.\d+$/.test(version)
+      ? VOICE_COMMAND.replace("#subdirectory=voice", "@" + version + "#subdirectory=voice")
+      : this.settings.voiceCommand);
     this.voice = new VoiceClient(this.settings.voiceUrl, {
       onConnect: () => {
         if (this.settings.voiceDevice) this.voice?.setDevice(this.settings.voiceDevice);
