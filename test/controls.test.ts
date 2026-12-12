@@ -9,7 +9,8 @@ describe("controls", () => {
     expect(key(" ")).toEqual({ action: "toggle", consume: true });
     expect(key("N")?.action).toBe("next");
     expect(key("=")?.action).toBe("faster");
-    expect(key("x")).toBeNull();
+    expect(key("x")?.action).toBe("resetVoice");
+    expect(key("R")?.action).toBe("resetVoice");
     expect(key("n", { metaKey: true })).toBeNull(); // Obsidian's shortcuts stay theirs
   });
 

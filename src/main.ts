@@ -41,6 +41,7 @@ export default class SouffleurPlugin extends Plugin {
    * only listens for spoken directions (`directionsOnly`). */
   private listening = true;
   private directionsOnly = false;
+  private recording = false;
   /** Called on every voice state change; the settings tab uses this. */
   voiceListeners = new Set<() => void>();
 
@@ -95,7 +96,10 @@ export default class SouffleurPlugin extends Plugin {
 
     // Quitting Obsidian doesn't always unload plugins: stop the voice
     // process when the window goes, too.
-    this.registerDomEvent(window, "beforeunload", () => this.stopVoice());
+    this.registerDomEvent(window, "beforeunload", () => {
+      this.views().forEach(v => v.stopRecording());
+      this.stopVoice();
+    });
 
     this.app.workspace.onLayoutReady(() => {
       this.applyVoice();
@@ -129,6 +133,7 @@ export default class SouffleurPlugin extends Plugin {
   }
 
   onunload(): void {
+    this.views().forEach(v => v.stopRecording());
     this.stopVoice();
     this.stopMidiListener?.();
     this.midi.stop();
@@ -152,10 +157,12 @@ export default class SouffleurPlugin extends Plugin {
    */
   syncListening(): void {
     const { playing, directionsOnly } = this.listenState();
-    if (playing === this.listening && directionsOnly === this.directionsOnly) return;
+    const recording = this.views().some(v => v.recording);
+    if (playing === this.listening && directionsOnly === this.directionsOnly && recording === this.recording) return;
+    this.recording = recording;
     this.listening = playing;
     this.directionsOnly = directionsOnly;
-    this.voice?.setListening(playing || directionsOnly, playing);
+    this.voice?.setListening(playing || directionsOnly || this.recording, playing, this.recording);
     this.refreshInfo();
   }
 
@@ -196,6 +203,9 @@ export default class SouffleurPlugin extends Plugin {
    * prompter, or on all open ones. Voice tracking actions are the plugin's.
    */
   dispatch(action: Action, source: Source, only?: PrompterView): void {
+    for (const v of only ? [only] : this.views()) {
+      v.record(s => s.input(action, source, v.prompter?.section));
+    }
     if (action === "toggleVoice") return void this.toggleVoice();
     if (action === "resetVoice") return this.resetVoice();
     for (const v of only ? [only] : this.views()) v.prompter?.perform(action, source);
@@ -249,20 +259,25 @@ export default class SouffleurPlugin extends Plugin {
         if (this.settings.voiceDevice) this.voice?.setDevice(this.settings.voiceDevice);
         this.voice?.setDirections(voicePhrases(this.settings.bindings));
         const { playing, directionsOnly } = this.listenState();
+        this.recording = this.views().some(v => v.recording);
         this.listening = playing;
         this.directionsOnly = directionsOnly;
-        this.voice?.setListening(playing || directionsOnly, playing);
+        this.voice?.setListening(playing || directionsOnly || this.recording, playing, this.recording);
         this.views().forEach((v) => v.prompter?.announce());
       },
       onState: (state, detail) => {
+        this.views().forEach(v => v.record(s => s.log("voice", { state, detail })));
         this.voiceDetail = detail;
         this.views().forEach((v) => this.syncVoice(v));
         this.voiceListeners.forEach((fn) => fn());
         if (state === "error") new Notice(`Voice tracking: ${detail}`);
       },
+      onObservation: msg => this.views().forEach(v => v.record(s => s.log("observation", msg))),
       onPosition: (word) => this.views().forEach((v) => v.prompter?.followWord(word)),
       onHeard: (text) => {
+        this.views().forEach(v => v.record(s => s.log("heard_text", { text })));
         this.heard = text;
+        if (text.trim()) this.views().forEach(v => v.prompter?.speech());
         this.refreshInfo();
       },
       onDirection: (phrase, heard) => this.onDirection(phrase, heard),
@@ -1007,10 +1022,10 @@ export class SouffleurSettingTab extends PluginSettingTab {
       "voice",
       new Setting(parent)
         .setName("Reset voice matching")
-        .setDesc("If it stops following (for example, it picked the wrong language): forget what it heard and listen afresh. Also R in the prompter.")
+        .setDesc("If it stops following (for example, it picked the wrong language): forget what it heard and listen afresh. Also X or R in the prompter.")
         .addButton((b) =>
           b.setButtonText("Reset").onClick(() => {
-            this.plugin.resetVoice();
+            this.plugin.dispatch("resetVoice", "command");
             new Notice("Voice matching reset");
           }),
         ),
@@ -1136,7 +1151,7 @@ export class SouffleurSettingTab extends PluginSettingTab {
       text:
         "In the prompter: Space play/pause · N next section · P restart section (twice: previous) · " +
         "↑/↓ one line · PageUp/PageDown half screen · +/− speed · Home/End first/last section · " +
-        "H status bar · F fullscreen · Esc pause · V voice tracking on/off · R reset voice matching · D diagnostics.",
+        "H status bar · F fullscreen · Esc pause · V voice tracking on/off · X or R reset voice matching · D diagnostics.",
     });
     this.displayInputs(parent);
     this.displayDirections(parent);

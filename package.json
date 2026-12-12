@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun build src/main.ts --outfile=main.js --format=cjs --target=browser --external=obsidian --external=electron --external=child_process",
+    "build": "bun build src/main.ts --outfile=main.js --format=cjs --target=browser --external=obsidian --external=electron --external=child_process --external=fs --external=path",
     "watch": "bun run build --watch",
     "dev": "bun dev/index.html",
     "test": "bun test",

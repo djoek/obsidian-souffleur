@@ -281,3 +281,25 @@ describe("voice", () => {
     expect(t.said).toBe(-1);
   });
 });
+
+test("speech moves before alignment, silence holds, pause wins", () => {
+  const { t, run, done } = setup();
+  t.setVoice(true);
+  const start = t.pos;
+  t.level(0.06);
+  run(250);
+  expect(t.holding).toBe(true);
+  t.level(0.04);
+  run(500);
+  expect(t.pos).toBeGreaterThan(start);
+  run(2000);
+  expect(t.holding).toBe(true);
+  t.speech();
+  expect(t.holding).toBe(false);
+  t.pause();
+  const paused = t.pos;
+  t.speech();
+  run(800, () => t.level(0.05));
+  expect(t.pos).toBe(paused);
+  expect(done).toEqual([]);
+});

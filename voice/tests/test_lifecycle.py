@@ -29,7 +29,7 @@ def quiet_server() -> VoiceServer:
     async def start() -> None:
         s.state = "ready"
 
-    s.start = start  # ty: ignore[invalid-assignment]
+    s.start = start
     return s
 
 

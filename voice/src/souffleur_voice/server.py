@@ -27,6 +27,8 @@ Server → plugin
   {"type": "devices", "devices": [{"name": ..., "default": bool}], "current": ...}
   {"type": "position", "word": n}                 you are saying word n
   {"type": "heard", "text": "..."}                the last words the model heard
+  {"type": "observation", "stream": n, "text": "...", "words": [...]}
+                                                  raw hypotheses if listen.observe is true
   {"type": "level", "rms": 0..1}                  microphone level, for a meter
   {"type": "said", "section": n, "heard": "..." | null, "marked": "..." | null,
    "changes": [{"script": ..., "said": ...}] | null}
@@ -103,6 +105,9 @@ class VoiceServer:
         self.listening = False
         # Paused, with directions set: listen for directions only, don't follow.
         self.follow = True
+        self.observe = False
+        self.stream_id = 0
+        self.observed = ""
         self.directions = Directions(lang=lang)
         # Directions heard since recognition restarted (their words are kept
         # out of the matching), and their text this session (kept out of
@@ -266,6 +271,7 @@ class VoiceServer:
             if recognizer is None or self.client is None:
                 continue
             try:
+                stream_id = self.stream_id
                 words, timed = await self.run_in_worker(self._recognize, recognizer, audio)
             except Exception:
                 log.exception("Recognition failed; continuing")
@@ -273,6 +279,15 @@ class VoiceServer:
             if self.learning:
                 await self._learn_step(timed, rms)
                 continue
+            if stream_id != self.stream_id:
+                continue  # a seek/reset happened during inference
+            text = " ".join(words)
+            if self.observe and text != self.observed:
+                self.observed = text
+                await self.send(
+                    type="observation", text=text, stream=stream_id,
+                    words=[dict(text=w.text, start=w.start, end=w.end) for w in timed[-12:]],
+                )
             await self._check_direction(timed)
             if not self.follow:
                 continue
@@ -345,7 +360,7 @@ class VoiceServer:
         finally:
             if self.client is ws:
                 self.client = None
-                self.listening = self.learning = False
+                self.listening = self.learning = self.observe = False
                 self.close_mic()
                 log.info("Prompter disconnected")
 
@@ -371,6 +386,7 @@ class VoiceServer:
             case "listen":
                 on = bool(msg.get("on", True))
                 follow = on and bool(msg.get("follow", True))
+                self.observe = on and bool(msg.get("observe", False))
                 if follow and not (self.listening and self.follow):
                     await self.reset_recognizer()  # nothing from the pause is matched
                 if (on, follow) != (self.listening, self.follow):
@@ -437,6 +453,8 @@ class VoiceServer:
 
     async def reset_recognizer(self) -> None:
         """After a jump, old heard words would pull us back: forget them."""
+        self.stream_id += 1
+        self.observed = ""
         self.last_heard = ""
         self.directions.reset()  # times start over
         self.hits = []

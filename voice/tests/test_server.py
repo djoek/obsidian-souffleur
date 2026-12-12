@@ -273,7 +273,7 @@ def test_learn_sends_what_you_said_after_a_pause(monkeypatch):
 def test_directions_are_left_out_of_said(monkeypatch):
     server, rec, client = speaking_server(monkeypatch)
     server.spoken = ["kat"]
-    rec.said = lambda: "Hallo welkom bij deze kat video vandaag vertel ik je waarom"  # ty: ignore[invalid-assignment]
+    rec.said = lambda: "Hallo welkom bij deze kat video vandaag vertel ik je waarom"
     asyncio.run(server.on_message({"type": "said", "section": 0, "from": 0, "to": len(WORDS)}))
     (reply,) = [m for m in client.sent if m["type"] == "said"]
     assert reply["changes"] == []
@@ -346,3 +346,12 @@ def test_a_microphone_problem_is_reported(monkeypatch):
     status = asyncio.run(scenario())
     assert status["state"] == "error"
     assert "no such device" in status["error"]
+
+
+def test_recording_while_paused_observes_without_following(monkeypatch):
+    server, _, client = speaking_server(monkeypatch)
+    asyncio.run(server.on_message(dict(type="listen", on=True, follow=False, observe=True)))
+    run_listening(server)
+    rows = [m for m in client.sent if m["type"] == "observation"]
+    assert rows and rows[-1]["text"] and rows[-1]["words"]
+    assert not any(m["type"] == "position" for m in client.sent)

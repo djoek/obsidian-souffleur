@@ -69,7 +69,7 @@ export const ACTIONS: ActionInfo[] = [
   {
     id: "resetVoice",
     name: "Reset voice matching",
-    keys: ["r", "R"],
+    keys: ["r", "R", "x", "X"],
     command: "reset-voice",
     learn: true,
   },

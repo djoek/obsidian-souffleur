@@ -43,6 +43,7 @@ export class Prompter {
   private lightEl: HTMLElement;
   private countdownEl: HTMLElement;
   /** Voice tracking is on, but the voice process isn't ready yet. */
+  recording = false;
   private voiceWaiting = false;
 
   private script: Script = { blocks: [], sections: [] };
@@ -619,7 +620,8 @@ export class Prompter {
         if (!t.nextSection()) this.toast("Last section");
         break;
       case "prev":
-        t.prevSection();
+        if (this.recording) t.goToSection(t.section);
+        else t.prevSection();
         break;
       case "first":
         t.goToSection(0);
@@ -722,6 +724,10 @@ export class Prompter {
   }
 
   /** The microphone level, from the voice process (4× a second). */
+  speech(): void {
+    this.transport.speech();
+  }
+
   setLevel(rms: number): void {
     this.transport.level(rms);
   }

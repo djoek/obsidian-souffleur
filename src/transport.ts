@@ -107,6 +107,7 @@ export class Transport {
   private _steer = 1;
   private lastHeardAt = 0;
   private lastSoundAt = 0;
+  private loudTicks = 0;
 
   constructor(
     private settings: PrompterSettings,
@@ -199,7 +200,7 @@ export class Transport {
 
   /** Voice: since when it's quiet (no sound, no new word); 0 before the first word. */
   get quietSince(): number {
-    return this.lastHeardAt ? Math.max(this.lastHeardAt, this.lastSoundAt) : 0;
+    return Math.max(this.lastHeardAt, this.lastSoundAt);
   }
 
   /** Word numbers [from, to) of section `n`. */
@@ -292,7 +293,7 @@ export class Transport {
    */
   private advanceVoice(dt: number, now: number): void {
     const line = this.geo.lineHeight;
-    const target = this.voiceWord >= 0 ? this.geo.wordY(this.voiceWord) : null;
+    const target = this.voiceWord >= 0 && now - this.lastHeardAt < 1200 ? this.geo.wordY(this.voiceWord) : null;
     let desired = 1;
     if (target !== null) {
       const gap = (target - this._pos) / line;
@@ -421,6 +422,7 @@ export class Transport {
   private setHolding(on: boolean): void {
     if (on === this._holding) return;
     this._holding = on;
+    this.loudTicks = 0;
     this.events.emit(on ? "hold" : "resume");
   }
 
@@ -481,7 +483,27 @@ export class Transport {
 
   /** The microphone level, from the voice process. */
   level(rms: number): void {
-    if (rms > SOUND_RMS) this.lastSoundAt = this.now();
+    if (!this._voice || !this._playing) return;
+    if (rms <= SOUND_RMS) {
+      this.loudTicks = 0;
+      return;
+    }
+    const now = this.now();
+    this.loudTicks = now - this.lastSoundAt > 600 ? 1 : this.loudTicks + 1;
+    this.lastSoundAt = now;
+    // Two consecutive level reports filter out isolated clicks.
+    if (this.loudTicks >= 2) this.speech();
+  }
+
+  /** Speech starts motion, never marks a script word as read. */
+  speech(): void {
+    if (!this._voice || !this._playing || this._pos >= this.geo.total || this.jumpTo !== null) return;
+    this.lastSoundAt = this.now();
+    if (this._holding) {
+      this._steer = 1;
+      this.playStart = this.lastSoundAt;
+      this.setHolding(false);
+    }
   }
 
   /**
@@ -494,6 +516,7 @@ export class Transport {
     else this.setHolding(true);
     this.current = i;
     const word = this.model.blockWord[i] ?? 0;
+    this.loudTicks = 0;
     this.run = { ...NO_RUN }; // a jump: no read-through in progress
     this._said = word - 1;
     this.voiceWord = -1;

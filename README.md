@@ -73,7 +73,7 @@ treats it as a new plugin:
 | H | Show/hide the status bar |
 | F | Fullscreen on/off, just the prompter (Esc also leaves) |
 | V | Voice tracking on/off |
-| R | Reset voice matching (see below) |
+| X or R | Reset voice matching (see below) |
 | D | Diagnostics: frame rate, position, window state |
 | Mouse wheel | Scroll by hand |
 
@@ -465,7 +465,7 @@ pause stops recognition altogether, as before.
 
 Parakeet v3 recognises the language from the first things it hears and then
 sticks with it. If it picked the wrong one (or stops following for another
-reason), press **R** in the prompter, use the command **Reset voice matching**,
+reason), press **X** or **R** in the prompter, use the command **Reset voice matching**,
 or the **Reset** button in the settings: it forgets what it heard and starts
 listening afresh. Your place in the script stays.
 
@@ -478,3 +478,60 @@ recognising (no CPU or GPU used), and on resume it starts listening afresh. Ther
 
 How it works, how to tune it, and how to test it on your own recording:
 [voice/README.md](voice/README.md).
+
+## Recording a session
+
+Add this boolean to the script's YAML frontmatter, then open the note in Souffleur.
+
+```yaml
+---
+language: nl-BE
+recordAudio: true
+---
+```
+
+The nested setting `souffleur.recordAudio` also works. The top-level key takes precedence.
+Omit it or use `false` for rehearsal. Only open trusted notes with this option enabled.
+Opening or restoring an opted-in prompter starts microphone capture automatically.
+Wait for the red REC timer to advance. Closing the prompter stops the recording.
+Space pauses scrolling only. The microphone continues to record pauses and off-script remarks.
+To record a fresh session after changing the flag to true, reopen the prompter.
+
+* P or the corresponding MIDI previous/retake action rejects the active attempt and
+  returns to the start of this section in recording mode. Outside recording, P retains
+  its previous-track behaviour. Use N to move on. Voice movement alone never rejects a take.
+* X or R resets recognition, preserving the recording and take. Voice mode starts
+  scrolling on a recognised phrase or two consecutive loud level reports. This simple
+  fallback can trigger on sustained background noise. Matched words steer the pace.
+* For live transcripts enable voice tracking and use the matching Python service.
+  For a checkout, set the voice command to
+  `uv run --project "/absolute/path/to/obsidian-souffleur/voice" --extra parakeet souffleur-voice serve`.
+  The released command may still point to main. An older server provides only
+  heard_text events while following. WAV capture works independently of recognition.
+* Select the MacBook microphone in Voice settings or set it as the system default.
+  Obsidian needs microphone permission separately from the speech service.
+
+Sessions go beside the note in `Recordings/<note stem>/<UTC timestamp>-<suffix>/`.
+Each folder ignores *.wav in Git. Its other files, **including recognised asides**, may
+be committed by vault sync. Git ignores do not affect non-Git sync or backups.
+The 16 kHz 16-bit mono reference costs 1.92 MB/min. Its header is checkpointed
+about once a second. If interrupted, use events.jsonl to recover unfinished notes.
+
+### Production cues
+
+Place standalone Obsidian comments immediately before the paragraph they affect.
+
+```markdown
+%% zoom: 1.12 %%
+
+Hier begint de uitleg.
+
+%% reset %%
+%% pause: 0.6 %%
+
+Wat zou jij doen?
+```
+
+Supported names are zoom, reset, pause, emphasis, overlay, text, marker, background
+and cover. The comments stay out of speech. They describe future editing decisions
+and do not control playback. See [production handoff](docs/production-handoff.md).

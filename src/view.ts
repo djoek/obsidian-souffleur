@@ -7,6 +7,8 @@ import {
   type ViewStateResult,
   type WorkspaceLeaf,
 } from "obsidian";
+import { Session } from "./session";
+import { Capture } from "./capture";
 import { PLUGIN_ACTIONS, actionName, type Action } from "./controls";
 import { noteOverrides, type NoteOverrides } from "./frontmatter";
 import { isFullscreen, windowState } from "./fullscreen";
@@ -32,6 +34,53 @@ export class PrompterView extends ItemView {
   private script: Script | null = null;
   private overrides: NoteOverrides = { settings: {}, language: null, problems: [] };
   private shownProblems = "";
+  private session?: Session;
+  private capture?: Capture;
+  private indicator?: HTMLElement;
+  private generation = 0;
+
+  get recording() { return !!this.session; }
+
+  record(fn: (s: Session) => void) {
+    if (!this.session) return;
+    try { fn(this.session); }
+    catch (error) { this.stopRecording(error); }
+  }
+
+  stopRecording(error?: unknown) {
+    const s = this.session;
+    if (!s) return;
+    this.session = undefined;
+    if (this.prompter) this.prompter.recording = false;
+    this.capture?.stop();
+    this.indicator?.remove();
+    try { s.close(error ? "failed" : "closed"); }
+    catch (e) { error = e; }
+    this.plugin.syncListening();
+    if (error) new Notice("Souffleur recording stopped: " + String(error), 0);
+  }
+
+  private startRecording(file: TFile, text: string) {
+    const adapter = this.app.vault.adapter;
+    if (!(adapter instanceof FileSystemAdapter)) return void new Notice("Recording needs a local vault");
+    const { wpm, voiceDevice } = this.settings();
+    try {
+      const session = this.session = new Session(adapter.getFullPath(file.path), text,
+        { language: this.language(), wpm, voiceDevice });
+      if (this.prompter) this.prompter.recording = true;
+      const badge = this.indicator = this.contentEl.querySelector(".sf-stage")!.createDiv("sf-recording");
+      badge.textContent = "Mic starting…";
+      this.capture = new Capture();
+      void this.capture.start(session, voiceDevice, e => {
+        if (this.session === session) this.stopRecording(e);
+      }, () => { badge.textContent = "● REC " + formatDuration(Math.floor(session.seconds)); })
+        .catch(e => { if (this.session === session) this.stopRecording(e); });
+      this.plugin.syncListening();
+    } catch (e) {
+      if (this.session) this.stopRecording(e);
+      else new Notice("Could not start recording: " + String(e), 0);
+    }
+  }
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -74,6 +123,18 @@ export class PrompterView extends ItemView {
     this.prompter = p;
     // What happens in the prompter, to the rest of the world.
     const e = p.events;
+    for (const event of ["play", "pause", "hold", "resume", "seek", "section", "sectionDone",
+      "heard", "action", "wpm"] as const) {
+      e.on(event, value => this.record(s => s.log(event, { value, section: p.section })));
+    }
+    const begin = () => this.record(s => s.begin(p.section, p.sectionTitle(p.section)));
+    e.on("resume", begin);
+    e.on("heard", () => { if (!p.isHolding) begin(); });
+    e.on("play", () => { if (!p.isHolding) begin(); });
+    e.on("sectionDone", d => this.record(s => s.complete(d.section)));
+    e.on("section", n => this.record(s => {
+      if (!p.voiceMode && p.isPlaying) s.begin(n, p.sectionTitle(n));
+    }));
     e.on("wpm", (wpm) => {
       // A note that sets its own speed keeps +/− to this session.
       if (this.overrides.settings.wpm === undefined) void this.plugin.updateSettings({ wpm }, false);
@@ -148,6 +209,7 @@ export class PrompterView extends ItemView {
     if (!p) return;
     for (const a of actions) if (!PLUGIN_ACTIONS.has(a)) this.plugin.dispatch(a, "voice", this);
     p.toast(`${heard.replace(/[.,!?;:]+$/, "")} → ${actions.map(actionName).join(", ")}`);
+    this.record(s => s.log("direction", { phrase, heard, actions }));
     this.hook("direction", { direction: phrase, action: actions.join(",") });
   }
 
@@ -178,6 +240,8 @@ export class PrompterView extends ItemView {
 
   async onClose(): Promise<void> {
     this.contentEl.win.document.body.classList.remove("sf-chromeless");
+    this.generation++;
+    this.stopRecording();
     this.hook("close");
     this.prompter?.destroy();
     this.prompter = null;
@@ -191,6 +255,7 @@ export class PrompterView extends ItemView {
 
   async setState(state: State, result: ViewStateResult): Promise<void> {
     const opened = !!state.file && state.file !== this.filePath;
+    if (opened) this.stopRecording();
     if (state.file) this.filePath = state.file;
     await this.loadScript(false);
     if (opened) this.hook("open");
@@ -210,7 +275,12 @@ export class PrompterView extends ItemView {
     this.reportProblems();
     this.refreshSettings();
 
-    this.script = parseScript(await this.app.vault.cachedRead(file));
+    const generation = ++this.generation;
+    const text = await this.app.vault.cachedRead(file);
+    if (generation !== this.generation || !this.prompter) return;
+    if (!this.overrides.recordAudio) this.stopRecording();
+    else if (!keepPlace && !this.session) this.startRecording(file, text);
+    this.script = parseScript(text);
     this.prompter.setScript(this.script, keepPlace);
   }
 

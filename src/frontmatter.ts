@@ -63,6 +63,7 @@ export function normalizeLanguage(value: unknown): string | null {
 }
 
 export interface NoteOverrides {
+  recordAudio?: boolean;
   settings: Partial<PrompterSettings>;
   /** ISO 639-1 code, or null when the note doesn't say. */
   language: string | null;
@@ -81,6 +82,10 @@ export function noteOverrides(frontmatter: unknown): NoteOverrides {
   }
   const entries = block && typeof block === "object" ? Object.entries(block) : [];
 
+  const record = fm.recordAudio ?? (block as Record<string, unknown> | undefined)?.recordAudio;
+  if (typeof record === "boolean") result.recordAudio = record;
+  else if (record !== undefined) result.problems.push("recordAudio: use true or false");
+
   const rawLanguage =
     fm.language ?? fm.lang ?? (block as Record<string, unknown> | undefined)?.language;
   if (rawLanguage !== undefined) {
@@ -92,7 +97,7 @@ export function noteOverrides(frontmatter: unknown): NoteOverrides {
 
   const settings: Record<string, unknown> = {};
   for (const [key, value] of entries) {
-    if (key === "language") continue;
+    if (key === "language" || key === "recordAudio") continue;
     if (!(key in DEFAULT_SETTINGS)) {
       result.problems.push(`souffleur.${key}: no such setting`);
       continue;

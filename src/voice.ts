@@ -18,6 +18,7 @@ export interface Download {
 export interface VoiceEvents {
   onConnect?: () => void;
   onState?: (state: VoiceState, detail: string) => void;
+  onObservation?: (msg: Record<string, unknown>) => void;
   onPosition?: (word: number) => void;
   onHeard?: (text: string) => void;
   onLevel?: (rms: number) => void;
@@ -92,6 +93,9 @@ export class VoiceClient {
           msg.state === "error" ? String(msg.error ?? "") : this.device,
         );
         break;
+      case "observation":
+        this.events.onObservation?.(msg);
+        break;
       case "position":
         this.events.onPosition?.(Number(msg.word));
         break;
@@ -155,8 +159,8 @@ export class VoiceClient {
 
   /** Paused (false): the voice process stops recognising until resumed.
    * `follow` false: only listen for spoken directions (paused by you). */
-  setListening(on: boolean, follow = on): void {
-    this.send({ type: "listen", on, follow });
+  setListening(on: boolean, follow = on, observe = false): void {
+    this.send({ type: "listen", on, follow, observe });
   }
 
   /** The spoken directions to listen for (as configured, e.g. "kat"). */
