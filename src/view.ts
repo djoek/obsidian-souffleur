@@ -39,6 +39,7 @@ export class PrompterView extends ItemView {
   private indicator?: HTMLElement;
   private generation = 0;
 
+  get scriptPath() { return this.filePath; }
   get recording() { return !!this.session; }
 
   record(fn: (s: Session) => void) {

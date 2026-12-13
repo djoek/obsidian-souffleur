@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { noteOverrides, normalizeLanguage } from "../src/frontmatter";
+import { noteOverrides, normalizeLanguage, setRecordAudio } from "../src/frontmatter";
 
 describe("normalizeLanguage", () => {
   test.each([
@@ -59,4 +59,17 @@ describe("noteOverrides", () => {
   test("a souffleur: that isn't a block is reported", () => {
     expect(noteOverrides({ souffleur: "yes" }).problems).toHaveLength(1);
   });
+});
+
+test("recording toggle round-trips both note styles without changing other settings", () => {
+  const plain: Record<string, unknown> = { language: "nl-BE" };
+  setRecordAudio(plain, true);
+  expect(plain).toEqual({ language: "nl-BE", recordAudio: true });
+  const nested = { souffleur: { wpm: 142, recordAudio: true } };
+  setRecordAudio(nested, false);
+  expect(nested).toEqual({ souffleur: { wpm: 142, recordAudio: false } });
+  const both = { ...nested, recordAudio: false };
+  setRecordAudio(both, true);
+  expect(noteOverrides(both).recordAudio).toBe(true);
+  expect(both.souffleur.recordAudio).toBe(false);
 });

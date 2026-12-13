@@ -122,3 +122,14 @@ export function noteOverrides(frontmatter: unknown): NoteOverrides {
   result.settings = settings as Partial<PrompterSettings>;
   return result;
 }
+
+/** Change the existing recording property in place, keeping other YAML intact. */
+export function setRecordAudio(fm: Record<string, unknown>, enabled: boolean): void {
+  const block = fm.souffleur;
+  if (fm.recordAudio === undefined && block && typeof block === "object" &&
+      !Array.isArray(block) && "recordAudio" in block) {
+    block.recordAudio = enabled;
+  } else {
+    fm.recordAudio = enabled;
+  }
+}

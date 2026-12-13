@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "child_process";
+import { noteOverrides, setRecordAudio } from "./frontmatter";
 import { MarkdownView, Notice, Plugin, PluginSettingTab, Setting, type App } from "obsidian";
 import {
   DEFAULT_SETTINGS,
@@ -706,6 +707,39 @@ export class SouffleurSettingTab extends PluginSettingTab {
     return this.containerEl;
   }
 
+  private recordingSetting(parent: HTMLElement): void {
+    const { workspace, vault, metadataCache, fileManager } = this.app;
+    const path = workspace.getActiveViewOfType(PrompterView)?.scriptPath;
+    const file = path ? vault.getFileByPath(path) : workspace.getActiveFile();
+    const row = new Setting(parent).setName("Record audio for this script");
+    if (!file || file.extension !== "md") {
+      row.setDesc("Open a Markdown script, then return to Souffleur settings.")
+        .addToggle(t => t.setDisabled(true));
+      return;
+    }
+    const description = "Record continuously from opening the prompter until closing it, including pauses. " +
+      "Reopen the prompter after enabling. Turning this off stops the recording.";
+    row.setDesc(file.path + " — " + description);
+    let enabled = noteOverrides(metadataCache.getFileCache(file)?.frontmatter).recordAudio === true;
+    row.addToggle(t => t.setValue(enabled).onChange(async value => {
+      t.setDisabled(true);
+      try {
+        await fileManager.processFrontMatter(file, fm => setRecordAudio(fm, value));
+        enabled = value;
+        if (!value) {
+          for (const view of this.plugin.views()) {
+            if (view.scriptPath === file.path) view.stopRecording();
+          }
+        }
+      } catch (error) {
+        t.setValue(enabled);
+        new Notice("Could not save recording setting for " + file.path + ". " + String(error));
+      } finally {
+        t.setDisabled(false);
+      }
+    }));
+  }
+
   display(): void {
     const { containerEl } = this;
     // Redrawing (after × or Learn) keeps your place: where you scrolled to,
@@ -1139,6 +1173,7 @@ export class SouffleurSettingTab extends PluginSettingTab {
 
     // ── 4. Script: how the note is read ────────────────────────────────────
     section("Script");
+    this.recordingSetting(parent);
     toggle(
       "Read headings aloud",
       "speakHeadings",

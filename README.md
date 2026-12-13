@@ -481,7 +481,9 @@ How it works, how to tune it, and how to test it on your own recording:
 
 ## Recording a session
 
-Add this boolean to the script's YAML frontmatter, then open the note in Souffleur.
+Open the script and toggle **Settings → Souffleur → Script → Record audio for this script**.
+Check the displayed note path. This writes the per-note YAML property shown below.
+Reopen the prompter to start capture. Switching off ends an active recording for that script.
 
 ```yaml
 ---
