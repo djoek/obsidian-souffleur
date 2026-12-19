@@ -1,0 +1,757 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pitch match trainer</title>
+<meta name="claude:search" content="A singing practice tool that plays notes and short melodies, shows them on a music staff with clef and bar lines, and scores how close your sung pitch is in cents. It has random-note drills, an octave-lower mode, simple public-domain songs, a tempo slider, MIDI file import and scored phrase practice. Like a pitch-matching ear trainer or a karaoke pitch meter.">
+<meta name="description" content="Plays a note, listens to you sing it, shows the note on a staff and how many cents you are off. Random notes, public-domain songs, or your own melody.">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0f1416);--ink:light-dark(#14161a,#e8ecee);--soft:light-dark(#5b6470,#9aa6ad);
+--line:light-dark(#dde3e6,#26313a);--accent:light-dark(#0b5d63,#4fc3c9);--ok:light-dark(#1d7a3a,#5fd38a);
+--warn:light-dark(#b8441a,#ff9a6b);--bad:light-dark(#c0182f,#ff6b7d);--panel:light-dark(#f2f6f7,#162026)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0 auto;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;
+padding:24px max(5vw,16px) 48px;max-width:900px;overflow-x:clip}
+h1{font-size:clamp(30px,5vw,44px);line-height:1.05;margin:0 0 8px}
+h2{font-size:20px;margin:32px 0 8px}
+header p{color:var(--soft);margin:0 0 20px}
+fieldset{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:0 0 12px}
+legend{font-weight:600;padding:0 6px}
+label{display:inline-flex;gap:8px;align-items:center;margin:4px 16px 4px 0;min-height:44px;flex-wrap:wrap}
+select,button,textarea,input[type=number]{font:inherit;font-size:16px;border-radius:8px}
+select,input[type=number]{min-height:44px;padding:0 10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+input[type=number]{width:5em}
+input[type=radio],input[type=checkbox]{accent-color:var(--accent);width:20px;height:20px}
+input[type=range]{accent-color:var(--accent);width:180px}
+textarea{width:100%;min-height:110px;padding:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-family:ui-monospace,Menlo,Consolas,monospace}
+menu{display:flex;flex-wrap:wrap;gap:10px;padding:0;margin:16px 0}
+menu li{list-style:none}
+button{min-height:44px;border:1px solid var(--line);padding:0 16px;background:var(--panel);color:var(--ink);font-weight:600;cursor:pointer}
+button#go{background:var(--accent);color:var(--bg);border-color:var(--accent)}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+section#target{position:sticky;top:0;z-index:2;background:var(--bg);padding:8px 0;border-bottom:1px solid var(--line)}
+#sing{margin:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px}
+#sing b{font-size:clamp(28px,5vw,40px);line-height:1}
+#sing span{color:var(--soft)}
+#staff{color:var(--ink);min-height:150px}
+#staff svg{display:block;max-width:100%}
+#lineinfo{color:var(--soft);font-size:13px;margin:0}
+output{display:block;background:var(--panel);border-radius:12px;padding:10px 16px;margin-top:6px}
+output strong{display:block;font-size:clamp(22px,4vw,30px);line-height:1.15}
+output span{color:var(--soft)}
+canvas{display:block;width:100%;height:220px;background:var(--panel);border-radius:12px;margin-top:16px}
+figure{margin:0}
+figcaption{color:var(--soft);font-size:14px;margin-top:6px}
+details{border-top:1px solid var(--line);padding:10px 0}
+summary{cursor:pointer;font-weight:600;min-height:32px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin:0}
+dt{color:var(--soft)}dd{margin:0;font-weight:600}
+code{background:var(--panel);padding:0 4px;border-radius:4px}
+#cerr{color:var(--warn);font-weight:600}
+#framenote{background:var(--panel);border-left:5px solid var(--warn);padding:10px 14px;border-radius:8px;color:var(--ink)}
+input[type=file]{font-size:16px;max-width:100%}
+#pscore strong{font-size:clamp(30px,6vw,46px)}
+#pdetail{display:flex;flex-wrap:wrap;gap:6px;padding:0;margin:8px 0 0}
+#pdetail li{list-style:none;background:var(--panel);border-radius:6px;padding:2px 8px;border-left:5px solid var(--c,var(--line))}
+</style>
+</head>
+<body>
+<header>
+<h1>Pitch match trainer</h1>
+<p id="framenote" hidden><strong>Listening does not work on this page.</strong> This page runs inside a frame that blocks the microphone. Playing notes, the staff, songs, MIDI import and “Just listen” work here. To sing and get feedback or a score, download this page as a file and open it in Chrome, Edge or Firefox.</p>
+<p>It plays a note. You sing it. The staff shows which note to sing, and the graph shows how far off you are in cents. Hold the note inside the green band to lock it.</p>
+</header>
+
+<main>
+<fieldset>
+<legend>What to practise</legend>
+<label>Material
+<select id="src">
+<option value="random">Random notes</option>
+<optgroup label="Public-domain songs">
+<option value="mary">Mary Had a Little Lamb</option>
+<option value="twinkle">Twinkle, Twinkle, Little Star</option>
+<option value="frere">Frère Jacques</option>
+<option value="ode">Ode to Joy (Beethoven)</option>
+<option value="saints">When the Saints Go Marching In</option>
+<option value="birthday">Happy Birthday</option>
+</optgroup>
+<option value="custom">Your own melody</option>
+</select></label>
+<label>Your range
+<select id="range">
+<option value="low">Low voice (G2 to D4), bass clef</option>
+<option value="tenor">Tenor (C3 to G4), tenor treble clef</option>
+<option value="alto">Alto (F3 to C5), treble clef</option>
+<option value="high">High voice (C4 to G5), treble clef</option>
+</select></label>
+</fieldset>
+
+<fieldset>
+<legend>How it plays</legend>
+<label><input type="radio" name="mode" id="m-match" value="match" checked> Same octave as I sing</label>
+<label><input type="radio" name="mode" id="m-oct" value="oct"> One octave higher (I sing it lower)</label>
+<label><input type="checkbox" id="drone"> Keep the note sounding while I sing (use headphones)</label>
+<label>Tempo <input type="range" id="bpm" min="30" max="160" step="5" value="80"> <span id="bpmv">80</span> BPM</label>
+</fieldset>
+
+<details id="cbox">
+<summary>Your own melody</summary>
+<p><label>Import a MIDI file <input type="file" id="midi" accept=".mid,.midi,audio/midi,audio/x-midi"></label>
+<label id="partl" hidden>Part <select id="part"></select></label></p>
+<p>A MIDI file stores notes, not sound, so the page can read the melody out of it. If a part has chords, the page keeps the top note of each chord. The notes then appear in the box below, where you can fix them.</p>
+<p>Or type one note per word: note name, octave, then a colon and its length in beats. Bar lines <code>|</code> are optional; the page adds bars itself. Example: <code>E4:0.5 G#4:1.5 R:1 Bb3:2</code></p>
+<ul>
+<li>Lengths: <code>4</code> whole, <code>3</code> dotted half, <code>2</code> half, <code>1.5</code> dotted quarter, <code>1</code> quarter (default), <code>0.75</code> dotted eighth, <code>0.5</code> eighth, <code>0.25</code> sixteenth. Tied notes: add the lengths, e.g. <code>2.5</code>.</li>
+<li><code>R</code> is a rest. <code>#</code> is sharp, <code>b</code> is flat. C4 is middle C.</li>
+<li>Look at the key signature at the start of each line. Every sharp or flat there applies to that note in every octave, so type it on every such note.</li>
+<li>Write the melody at the pitch on the page. The trainer moves it into your range.</li>
+</ul>
+<label style="display:block">Notes<textarea id="custom" spellcheck="false" placeholder="C4 D4 E4 C4 | C4 D4 E4 C4"></textarea></label>
+<label>Beats per bar <input type="number" id="ctime" min="1" max="12" step="0.5" value="4"></label>
+<label>Pick-up beats before bar 1 <input type="number" id="cpick" min="0" max="11" step="0.25" value="0"></label>
+<menu><li><button id="cuse">Use this melody</button></li></menu>
+<p id="cerr" aria-live="polite"></p>
+</details>
+
+<section id="target">
+<p id="sing"><b id="tname">–</b><span id="hear">Press “Start”.</span></p>
+<div id="staff"></div>
+<p id="lineinfo"></p>
+<output id="out" aria-live="polite"><strong>Press “Start”</strong><span>Your browser will ask for the microphone the first time.</span></output>
+</section>
+
+<menu>
+<li><button id="go">Start</button></li>
+<li><button id="again" disabled>Play it again</button></li>
+<li><button id="hint" disabled>Play my target note</button></li>
+<li><button id="back" disabled>Previous note</button></li>
+<li><button id="next" disabled>Next note</button></li>
+<li><button id="melody" disabled>Play the melody</button></li>
+<li><button id="stop" disabled>Stop</button></li>
+</menu>
+
+<fieldset id="pbox">
+<legend>Phrase practice (songs and your own melody)</legend>
+<p>Hear a few bars, then sing them back in time, or sing along. You get a score for how close each note was. It scores pitch only, not rhythm.</p>
+<label>Bars per phrase <input type="number" id="pn" min="1" max="4" value="2"></label>
+<menu>
+<li><button id="p-back">Hear it, then sing it back</button></li>
+<li><button id="p-along">Sing along (use headphones)</button></li>
+<li><button id="p-listen">Just listen</button></li>
+<li><button id="p-prev">Previous phrase</button></li>
+<li><button id="p-next">Next phrase</button></li>
+</menu>
+<output id="pscore"><strong>–</strong><span>No score yet.</span></output>
+<ol id="pdetail"></ol>
+</fieldset>
+
+<figure>
+<canvas id="graph"></canvas>
+<figcaption>Middle line is the target. Green band is ±25 cents. 100 cents is one semitone (one piano key). Wrong octave still counts; the text tells you which octave you were in. The dot on the staff shows where you are.</figcaption>
+</figure>
+
+<h2>This session</h2>
+<dl>
+<dt>Notes locked</dt><dd id="s-locked">0 of 0</dd>
+<dt>Average time to lock</dt><dd id="s-time">–</dd>
+<dt>Phrase scores</dt><dd id="s-phr">–</dd>
+</dl>
+
+<h2>How to use it</h2>
+<details open><summary>The routine</summary>
+<ol>
+<li>Listen to the note. Hum it in your head before you make a sound.</li>
+<li>Hum it out loud first. Humming is easier to steer.</li>
+<li>If the dot is below the note, slide up slowly. If above, slide down. Do not jump.</li>
+<li>When you lock it, stay there a second and remember how it feels in your throat and face.</li>
+<li>For a song, first press “Play the melody” at a slow tempo, then go note by note.</li>
+<li>Then switch to phrases. Start at a slow tempo and raise it only when you score above 80%.</li>
+</ol>
+</details>
+<details><summary>Reading the staff</summary>
+<p>Each line and each space is one letter step (C D E F G A B). The clef says which line is which. Bass clef: the bottom line is G2 and the top line is A3. Treble clef: the bottom line is E4 and the top line is F5. The tenor clef here is a treble clef with a small 8 under it: read it like treble, then sing one octave lower. Notes above or below the five lines get short extra lines called ledger lines.</p>
+<p>A ♯ (sharp) raises the note by one semitone. Note lengths: a hollow note with no stem is a whole note (4 beats), hollow with a stem is a half note (2), filled is a quarter (1), filled with one flag or beam is an eighth (½). A dot adds half the length again.</p>
+</details>
+<details><summary>How the phrase score works</summary>
+<p>For each note, the page looks at the middle part of the note (from 20% to 85% of its length), so a late start or an early stop does not count against you. It takes the median pitch you sang there. Within 25 cents scores 100. The score drops in a straight line to 0 at 100 cents (one semitone). If you were silent for most of the note, it scores 0. The phrase score is the average of its notes. On the staff, green means 80 or more, orange 40 to 79, red below 40.</p>
+</details>
+<details><summary>Why “keep the note sounding” helps</summary>
+<p>When two pitches are close but not equal, they make a pulsing wobble called beating. The pulse speed equals the difference in frequency: 3 Hz apart means 3 wobbles per second. As you get closer the wobble slows down, and it stops when you match. Use headphones, otherwise the microphone hears the speaker instead of you.</p>
+</details>
+<details><summary>Why the octave mode works</summary>
+<p>A note one octave lower has exactly half the frequency. Every vibration of the low note lines up with every second vibration of the high note, so the two blend into one sound. If you still hear two separate pitches, you are off. “Play my target note” plays the lower note so you can compare.</p>
+</details>
+<details><summary>How the page hears you</summary>
+<p>Your voice repeats the same wave shape many times per second. The page takes about 40 milliseconds of microphone sound and slides a copy of it over itself. When the copy lines up with the original again, that shift is one period of your voice. Frequency is 1 divided by the period. This method is called YIN. Then it converts the frequency to cents: 1200 × log2(your frequency ÷ target frequency).</p>
+</details>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/vexflow@4.2.3/build/cjs/vexflow.js"></script>
+<script>
+{
+const VF=window.Vex&&Vex.Flow;
+const $=id=>document.getElementById(id);
+const inFrame=(()=>{try{return window.self!==window.top}catch(e){return true}})();
+if(inFrame)$('framenote').hidden=false;
+const out=$('out'),cv=$('graph'),staffEl=$('staff');
+
+// ---------- music data ----------
+const SONGS={
+  mary:{time:4,pickup:0,notes:'E4 D4 C4 D4 | E4 E4 E4:2 | D4 D4 D4:2 | E4 G4 G4:2 | E4 D4 C4 D4 | E4 E4 E4 E4 | D4 D4 E4 D4 | C4:4'},
+  twinkle:{time:4,pickup:0,notes:'C4 C4 G4 G4 | A4 A4 G4:2 | F4 F4 E4 E4 | D4 D4 C4:2 | G4 G4 F4 F4 | E4 E4 D4:2 | G4 G4 F4 F4 | E4 E4 D4:2 | C4 C4 G4 G4 | A4 A4 G4:2 | F4 F4 E4 E4 | D4 D4 C4:2'},
+  frere:{time:4,pickup:0,notes:'C4 D4 E4 C4 | C4 D4 E4 C4 | E4 F4 G4:2 | E4 F4 G4:2 | G4:.5 A4:.5 G4:.5 F4:.5 E4 C4 | G4:.5 A4:.5 G4:.5 F4:.5 E4 C4 | C4 G3 C4:2 | C4 G3 C4:2'},
+  ode:{time:4,pickup:0,notes:'E4 E4 F4 G4 | G4 F4 E4 D4 | C4 C4 D4 E4 | E4:1.5 D4:.5 D4:2 | E4 E4 F4 G4 | G4 F4 E4 D4 | C4 C4 D4 E4 | D4:1.5 C4:.5 C4:2'},
+  saints:{time:4,pickup:3,notes:'C4 E4 F4 | G4:4 | R C4 E4 F4 | G4:4 | R C4 E4 F4 | G4:2 E4:2 | C4:2 E4:2 | D4:4 | R:2 E4 D4 | C4:3 C4 | E4:2 G4:2 | G4 F4:3 | R:2 E4 F4 | G4:2 E4:2 | C4:2 D4:2 | C4:4'},
+  birthday:{time:3,pickup:1,notes:'G4:.5 G4:.5 | A4 G4 C5 | B4:2 G4:.5 G4:.5 | A4 G4 D5 | C5:2 G4:.5 G4:.5 | G5 E5 C5 | B4 A4 F5:.5 F5:.5 | E5 C5 D5 | C5:3'}
+};
+const RANGES={low:{lo:43,hi:62,clef:'bass'},tenor:{lo:48,hi:67,clef:'treble8'},alto:{lo:53,hi:72,clef:'treble'},high:{lo:60,hi:79,clef:'treble'}};
+const LET={C:0,D:2,E:4,F:5,G:7,A:9,B:11};
+const NAMES=['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'];
+const VFN=['c','c#','d','d#','e','f','f#','g','g#','a','a#','b'];
+const STD=[[4,'w'],[3,'hd'],[2,'h'],[1.5,'qd'],[1,'q'],[.75,'8d'],[.5,'8'],[.25,'16']];
+const pc=m=>((m%12)+12)%12, oc=m=>Math.floor(m/12)-1;
+const freq=m=>440*2**((m-69)/12);
+const name=m=>NAMES[pc(m)]+oc(m);
+
+function parse(str){
+  const items=[],bad=[];
+  for(const t of str.split(/\s+/)){
+    if(!t||t==='|')continue;
+    const [p,b]=t.split(':');
+    const beats=b===undefined?1:Number(b);
+    if(!(beats>0)||Math.round(beats*4)!==beats*4){bad.push(t);continue}
+    if(/^r$/i.test(p)){items.push({midi:null,beats});continue}
+    const m=/^([A-Ga-g])([#b]?)(-?\d)$/.exec(p);
+    if(!m){bad.push(t);continue}
+    items.push({midi:12*(+m[3]+1)+LET[m[1].toUpperCase()]+(m[2]==='#'?1:m[2]==='b'?-1:0),beats});
+  }
+  return {items,bad};
+}
+
+// Transpose a melody into the singer's range; prefer whole octaves.
+function fit(items,R){
+  const ps=items.filter(i=>i.midi!=null).map(i=>i.midi);
+  if(!ps.length)return 0;
+  const mn=Math.min(...ps),mx=Math.max(...ps);
+  let best=0,score=1e9;
+  for(let s=-36;s<=36;s++){
+    const over=Math.max(0,R.lo-(mn+s))+Math.max(0,mx+s-R.hi);
+    const sc=over*20+(s%12?30:0)+Math.abs(s)*.01+Math.abs((mn+mx)/2+s-(R.lo+R.hi)/2)*.05;
+    if(sc<score){score=sc;best=s}
+  }
+  return best;
+}
+
+// ---------- state ----------
+let ac=null,mic=null,an=null,buf=null,raf=0,tone=null,scheduled=[],timers=[];
+let seq=[],meta={time:4,pickup:0,random:true},cur=-1,shift=0,run=0;
+let listenStart=0,onSince=0,locked=false,hist=[],recent=[];
+let noteX=null,curStave=null,dotEl=null,svgEl=null;
+let octK=null; // which octave you are singing in, fixed from the start of each sound until you go silent
+let practice='note',pb=0,colors={},mid=null;const phraseScores=[];
+const stats={tries:0,locked:0,times:[]};
+const pn=()=>Math.min(4,Math.max(1,Math.round(+$('pn').value)||2));
+const foldc=c=>((c+600)%1200+1200)%1200-600;
+const sigStr=t=>Number.isInteger(t)?t+'/4':(t*2)+'/8';
+const R=()=>RANGES[$('range').value];
+const octMode=()=>document.querySelector('[name=mode]:checked').value==='oct';
+const played=m=>octMode()?m+12:m;
+const bpm=()=>+$('bpm').value;
+const isSong=()=>!meta.random;
+
+function store(k,v){try{localStorage.setItem('pmt-'+k,v)}catch(e){}}
+function load(k){try{return localStorage.getItem('pmt-'+k)}catch(e){return null}}
+
+function css(v){const i=document.createElement('i');i.style.color=`var(${v})`;document.body.append(i);const c=getComputedStyle(i).color;i.remove();return c}
+function say(big,small){
+  out.replaceChildren();
+  const s=document.createElement('strong');s.textContent=big;
+  const p=document.createElement('span');p.textContent=small||'';
+  out.append(s,p);
+}
+
+// ---------- notation ----------
+const TOP={treble:38,bass:26}; // diatonic index of the top staff line (F5, A3)
+function dOf(m){const p=pc(m);return oc(m)*7+[0,0,1,1,2,3,3,4,4,5,5,6][p]+[0,.5,0,.5,0,0,.5,0,.5,0,.5,0][p]}
+function dpos(m){const f=Math.floor(m);return dOf(f)+(dOf(f+1)-dOf(f))*(m-f)}
+function pieces(b){const r=[];let left=b;for(const [v,d] of STD){while(left>=v-1e-9){r.push(d);left-=v}}return r}
+
+function measures(){
+  const res=[];let cap=meta.pickup||meta.time,m={cap,items:[]},acc=0;
+  seq.forEach((it,i)=>{
+    let rem=it.beats;
+    while(rem>1e-9){
+      const take=Math.min(rem,cap-acc);
+      m.items.push({midi:it.midi,beats:take,i});
+      acc+=take;rem-=take;
+      if(acc>=cap-1e-9){res.push(m);cap=meta.time;m={cap,items:[]};acc=0}
+    }
+  });
+  if(m.items.length)res.push(m);
+  return res;
+}
+
+function render(){
+  staffEl.replaceChildren();noteX=null;curStave=null;dotEl=null;svgEl=null;
+  if(!VF){staffEl.textContent='The notation library did not load. It needs an internet connection.';return}
+  const R0=R(),clef=R0.clef==='bass'?'bass':'treble',disp=m=>R0.clef==='treble8'?m+12:m;
+  const W=Math.max(300,staffEl.clientWidth||600),H=150;
+  const all=seq.length?measures():[{cap:4,items:[]}];
+  const per=meta.random?1:(W<560?2:4);
+  let mi=0;all.forEach((mm,k)=>{if(mm.items.some(it=>it.i===cur))mi=k});
+  const line=Math.floor(mi/per),phr=practice==='phrase'&&isSong()&&seq.length;
+  const base=phr?Math.min(pb,all.length-1):line*per,show=all.slice(base,base+(phr?pn():per));
+  $('lineinfo').textContent=!isSong()||!seq.length?'':phr?`Bars ${base+1} to ${base+show.length} of ${all.length}.`:`Line ${line+1} of ${Math.ceil(all.length/per)}. Note ${seq.slice(0,cur+1).filter(s=>s.midi!=null).length} of ${seq.filter(s=>s.midi!=null).length}.`;
+  const r=new VF.Renderer(staffEl,VF.Renderer.Backends.SVG);r.resize(W,H);
+  const ctx=r.getContext();
+  const accent=css('--accent');
+  const extra=meta.random?50:80,mw=(W-12-extra)/show.length;
+  let x=4;
+  show.forEach((mm,k)=>{
+    const st=new VF.Stave(x,25,mw+(k===0?extra:0));
+    if(k===0){st.addClef(clef,'default',R0.clef==='treble8'?'8vb':undefined);if(!meta.random)st.addTimeSignature(sigStr(meta.time))}
+    if(base+k===all.length-1&&!meta.random)st.setEndBarType(VF.Barline.type.END);
+    st.setContext(ctx).draw();
+    if(!mm.items.length)return;
+    const notes=[],ties=[];
+    for(const it of mm.items){
+      const rest=it.midi==null,key=rest?(clef==='bass'?'d/3':'b/4'):VFN[pc(disp(it.midi))]+'/'+oc(disp(it.midi));
+      let prev=null;
+      for(const d of pieces(it.beats)){
+        const n=new VF.StaveNote({clef,keys:[key],duration:d+(rest?'r':''),auto_stem:!rest});
+        if(!rest&&key.includes('#'))n.addModifier(new VF.Accidental('#'),0);
+        if(d.endsWith('d'))VF.Dot.buildAndAttach([n],{all:true});
+        if(colors[it.i])n.setStyle({fillStyle:colors[it.i],strokeStyle:colors[it.i]});else if(it.i===cur)n.setStyle({fillStyle:accent,strokeStyle:accent});
+        if(it.i===cur&&!notes.some(o=>o._cur))n._cur=true;
+        if(prev&&!rest)ties.push([prev,n]);
+        prev=n;notes.push(n);
+      }
+    }
+    const v=new VF.Voice({num_beats:mm.cap,beat_value:4});v.setStrict(false);v.addTickables(notes);
+    const beams=VF.Beam.generateBeams(notes.filter(n=>!n.isRest()));
+    new VF.Formatter().joinVoices([v]).format([v],Math.max(40,st.getNoteEndX()-st.getNoteStartX()-14));
+    v.draw(ctx,st);
+    beams.forEach(b=>b.setContext(ctx).draw());
+    ties.forEach(([a,b])=>new VF.StaveTie({first_note:a,last_note:b,first_indices:[0],last_indices:[0]}).setContext(ctx).draw());
+    const c=notes.find(n=>n._cur);
+    if(c){noteX=c.getAbsoluteX();curStave=st}
+    x+=mw+(k===0?extra:0);
+  });
+  svgEl=staffEl.querySelector('svg');
+  // Let the staff follow the page's light/dark colours; keep the highlighted note.
+  for(const el of [svgEl,...svgEl.querySelectorAll('*')])for(const a of ['fill','stroke']){
+    const v=(el.getAttribute(a)||'').toLowerCase();
+    if(['black','#000','#000000','#999','#999999','#444','#444444'].includes(v))el.setAttribute(a,'currentColor');
+  }
+  if(noteX!==null){
+    dotEl=document.createElementNS('http://www.w3.org/2000/svg','circle');
+    dotEl.setAttribute('r','6');dotEl.setAttribute('visibility','hidden');
+    svgEl.append(dotEl);
+  }
+  const t=cur>=0&&seq[cur]?seq[cur].midi:null;
+  $('tname').textContent=t==null?'–':'Sing '+name(t);
+  $('hear').textContent=t==null?'Press “Start”.':(octMode()?`You hear ${name(played(t))}, one octave higher.`:`You hear ${name(t)}.`)+(isSong()&&shift?` Moved ${Math.abs(shift)} semitone${Math.abs(shift)>1?'s':''} ${shift>0?'up':'down'} to fit your range.`:'');
+}
+
+function updateDot(fold){
+  if(!dotEl||noteX===null||!curStave)return;
+  if(fold===null){dotEl.setAttribute('visibility','hidden');return}
+  const R0=R(),clef=R0.clef==='bass'?'bass':'treble',t=seq[cur].midi;
+  const m=(R0.clef==='treble8'?t+12:t)+Math.max(-1200,Math.min(1200,fold))/100;
+  const y=curStave.getYForLine((TOP[clef]-dpos(m))/2);
+  dotEl.setAttribute('cx',noteX+32);dotEl.setAttribute('cy',y);
+  dotEl.setAttribute('fill',css(Math.abs(fold)<=25?'--ok':'--warn'));
+  dotEl.setAttribute('visibility','visible');
+}
+
+// ---------- audio ----------
+async function ensureAudio(needMic){
+  if(!ac)ac=new AudioContext();
+  if(ac.state==='suspended')await ac.resume();
+  if(needMic&&!mic){
+    const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    mic=ac.createMediaStreamSource(st);
+    an=ac.createAnalyser();an.fftSize=2048;mic.connect(an);
+    buf=new Float32Array(an.fftSize);
+  }
+}
+// A few harmonics make pitch easier to hear than a pure sine wave.
+function voice(m,t0,dur){
+  const o=ac.createOscillator(),g=ac.createGain();
+  o.setPeriodicWave(ac.createPeriodicWave(new Float32Array(6),new Float32Array([0,1,.5,.3,.15,.08])));
+  o.frequency.value=freq(m);
+  g.gain.setValueAtTime(0,t0);g.gain.linearRampToValueAtTime(.3,t0+.03);g.gain.linearRampToValueAtTime(.2,t0+.25);
+  o.connect(g).connect(ac.destination);o.start(t0);
+  if(dur){const e=t0+Math.max(dur,.12);g.gain.setValueAtTime(.2,e-.08);g.gain.linearRampToValueAtTime(0,e);o.stop(e+.02)}
+  return {o,g};
+}
+function play(m,sustain){
+  stopTone();
+  tone=voice(m,ac.currentTime,sustain?0:1.5);
+  return sustain?Promise.resolve():new Promise(r=>setTimeout(r,1600));
+}
+function stopTone(){
+  for(const v of [tone,...scheduled]){if(!v)continue;try{const t=ac.currentTime;v.g.gain.cancelScheduledValues(t);v.g.gain.setValueAtTime(0,t);v.o.stop(t+.02)}catch(e){}}
+  tone=null;scheduled=[];
+  timers.forEach(clearTimeout);timers=[];
+}
+function stopAll(){run++;cancelAnimationFrame(raf);stopTone();updateDot(null)}
+
+// ---------- pitch detection (YIN) ----------
+function detect(b,sr){
+  let rms=0;for(let i=0;i<b.length;i++)rms+=b[i]*b[i];
+  if(Math.sqrt(rms/b.length)<.01)return null;
+  const W=b.length>>1,d=new Float32Array(W);
+  for(let t=1;t<W;t++){let s=0;for(let i=0;i<W;i++){const x=b[i]-b[i+t];s+=x*x}d[t]=s}
+  d[0]=1;let sum=0;
+  for(let t=1;t<W;t++){sum+=d[t];d[t]=sum?d[t]*t/sum:1}
+  let tau=-1;
+  for(let t=Math.floor(sr/1000);t<W-1;t++){if(d[t]<.15){while(t+1<W-1&&d[t+1]<d[t])t++;tau=t;break}}
+  if(tau<0)return null;
+  const a=d[tau-1],c=d[tau],e=d[tau+1],den=2*(a-2*c+e);
+  return sr/(tau+(den?(a-e)/den:0));
+}
+
+// ---------- flow ----------
+async function startNote(fresh){
+  if(cur<0||!seq[cur])return;
+  stopAll();const tok=run;
+  render();
+  if(fresh){stats.tries++;updateStats()}
+  const t=seq[cur].midi;
+  say('Listen…',octMode()?'This is one octave above your note. Sing the same note, lower.':'Sing this note back.');
+  await play(played(t),$('drone').checked);
+  if(tok!==run)return;
+  hist=[];recent=[];octK=null;onSince=0;locked=false;listenStart=performance.now();
+  say('Your turn','Hum or sing '+name(t)+'.');
+  for(const id of ['again','hint','stop','next'])$(id).disabled=false;
+  $('back').disabled=$('melody').disabled=!isSong();
+  loop(tok);
+}
+
+function loop(tok){
+  if(tok!==run)return;
+  an.getFloatTimeDomainData(buf);
+  const f=detect(buf,ac.sampleRate),now=performance.now();
+  if(f){
+    recent.push(f);if(recent.length>5)recent.shift();
+    const med=[...recent].sort((x,y)=>x-y)[recent.length>>1];
+    const cents=1200*Math.log2(med/freq(seq[cur].midi));
+    if(octK===null)octK=Math.abs(cents)<900?0:Math.round(cents/1200);
+    const rel=cents-1200*octK;
+    hist.push({t:now,c:rel});
+    updateDot(rel);
+    report(rel,octK,med,now,tok);
+  }else{recent=[];onSince=0;octK=null;hist.push({t:now,c:null});updateDot(null)}
+  hist=hist.filter(h=>now-h.t<6000);
+  draw(now);
+  raf=requestAnimationFrame(()=>loop(tok));
+}
+
+function report(c,oct,f,now,tok){
+  if(locked)return;
+  const n=Math.round(Math.abs(c));
+  const octTxt=oct===0?'':` You are ${Math.abs(oct)} octave${Math.abs(oct)>1?'s':''} ${oct>0?'above':'below'} the target, which is fine.`;
+  const need=isSong()?.5:.8;
+  if(Math.abs(c)<=25){
+    if(!onSince)onSince=now;
+    const held=(now-onSince)/1000;
+    if(held>=need){
+      locked=true;
+      const secs=(now-listenStart)/1000;
+      stats.locked++;stats.times.push(secs);updateStats();
+      if(isSong()){
+        const nx=nextIdx(cur,1);
+        if(nx<0){say('Song finished ✓',`Last note took ${secs.toFixed(1)} s. Press “Play the melody” to hear it all again.`+octTxt);return}
+        say('Locked ✓','Next note coming.'+octTxt);
+        timers.push(setTimeout(()=>{if(tok===run){cur=nx;startNote(true)}},700));
+      }else say('Locked ✓',`Took ${secs.toFixed(1)} s. Notice how it feels, then press “Next note”.`+octTxt);
+      return;
+    }
+    say('On it, hold…',`${n} cents off. Held ${held.toFixed(1)} of ${need} s.`+octTxt);
+  }else{
+    onSince=0;
+    say(c<0?`${n} cents low, go up`:`${n} cents high, go down`,'You are singing about '+name(Math.round(69+12*Math.log2(f/440)))+'.'+octTxt);
+  }
+}
+
+function nextIdx(i,dir){for(let k=i+dir;k>=0&&k<seq.length;k+=dir)if(seq[k].midi!=null)return k;return -1}
+
+function updateStats(){
+  $('s-locked').textContent=`${stats.locked} of ${stats.tries}`;
+  $('s-time').textContent=stats.times.length?(stats.times.reduce((a,b)=>a+b,0)/stats.times.length).toFixed(1)+' s':'–';
+}
+
+function draw(now){
+  const w=cv.clientWidth,h=cv.clientHeight,dpr=devicePixelRatio||1;
+  if(cv.width!==w*dpr||cv.height!==h*dpr){cv.width=w*dpr;cv.height=h*dpr}
+  const x=cv.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);
+  const col=css;
+  x.clearRect(0,0,w,h);
+  const y=c=>h/2-c/120*(h/2);
+  x.globalAlpha=.18;x.fillStyle=col('--ok');x.fillRect(0,y(25),w,y(-25)-y(25));x.globalAlpha=1;
+  x.strokeStyle=col('--line');x.lineWidth=1;
+  for(const c of [-100,-50,50,100]){x.beginPath();x.moveTo(0,y(c));x.lineTo(w,y(c));x.stroke()}
+  x.strokeStyle=col('--ok');x.lineWidth=2;x.beginPath();x.moveTo(0,y(0));x.lineTo(w,y(0));x.stroke();
+  x.fillStyle=col('--soft');x.font='12px system-ui';
+  x.fillText('+100 (1 semitone high)',6,y(100)+14);x.fillText('−100 (1 semitone low)',6,y(-100)-4);
+  x.strokeStyle=col('--accent');x.lineWidth=3;x.lineJoin='round';x.beginPath();
+  let pen=false;
+  for(const p of hist){
+    if(p.c===null){pen=false;continue}
+    const px=w-(now-p.t)/6000*w,py=y(Math.max(-118,Math.min(118,p.c)));
+    pen?x.lineTo(px,py):x.moveTo(px,py);pen=true;
+  }
+  x.stroke();
+}
+
+function setup(){
+  stopAll();
+  const src=$('src').value,R0=R();
+  shift=0;pb=0;colors={};
+  if(src==='random'){seq=[];cur=-1;meta={time:4,pickup:0,random:true}}
+  else{
+    let items,time,pickup;
+    if(src==='custom'){
+      const p=parse($('custom').value);
+      items=p.items;time=Math.max(1,+$('ctime').value||4);pickup=Math.max(0,+$('cpick').value||0);
+      $('cerr').textContent=p.bad.length?'Could not read: '+p.bad.join(' '):'';
+      if(!items.some(i=>i.midi!=null)){seq=[];cur=-1;meta={time,pickup,random:false};$('cbox').open=true;render();say('No melody yet','Type notes in “Your own melody” and press “Use this melody”.');return}
+    }else{const s=SONGS[src];items=parse(s.notes).items;time=s.time;pickup=s.pickup}
+    shift=fit(items,R0);
+    seq=items.map(i=>({midi:i.midi==null?null:i.midi+shift,beats:i.beats}));
+    meta={time,pickup,random:false};cur=nextIdx(-1,1);
+  }
+  for(const id of ['again','hint','back','next','stop'])$(id).disabled=true;
+  $('melody').disabled=!isSong()||!seq.length;
+  for(const id of ['p-back','p-along','p-listen','p-prev','p-next'])$(id).disabled=!isSong()||!seq.length;
+  render();
+  say('Press “Start”',isSong()?'Tip: press “Play the melody” first to hear the whole thing.':'Your browser will ask for the microphone the first time.');
+}
+
+async function begin(fn,needMic=true){
+  try{await ensureAudio(needMic)}catch(e){say('No microphone',inFrame?'This page runs inside a frame that blocks the microphone. Download it as a file and open it in Chrome, Edge or Firefox to sing.':'The browser blocked it. Open this file in Chrome, Edge or Firefox and allow the microphone.');return false}
+  fn();return true;
+}
+
+function randomNote(){
+  const {lo,hi}=R(),old=seq[0]?.midi;let m;
+  do{m=lo+Math.floor(Math.random()*(hi-lo+1))}while(m===old);
+  seq=[{midi:m,beats:4}];cur=0;
+}
+
+function playMelody(){
+  stopAll();const tok=run;
+  const spb=60/bpm(),start=cur;
+  let t=ac.currentTime+.15;
+  say('Playing the melody',`${bpm()} BPM. Just listen, or sing along quietly.`);
+  seq.forEach((it,i)=>{
+    if(it.midi!=null){
+      scheduled.push(voice(played(it.midi),t,it.beats*spb*.92));
+      timers.push(setTimeout(()=>{if(tok===run){cur=i;render()}},(t-ac.currentTime)*1000));
+    }
+    t+=it.beats*spb;
+  });
+  timers.push(setTimeout(()=>{if(tok===run){cur=start;render();say('Your turn','Press “Start” to go note by note from the highlighted note.')}},(t-ac.currentTime)*1000+200));
+  $('stop').disabled=false;
+}
+
+// ---------- phrases ----------
+function phraseInfo(){
+  const all=measures(),n=pn();
+  pb=Math.max(0,Math.min(pb,all.length-1));
+  let P0=0,P1;for(let k=0;k<pb;k++)P0+=all[k].cap;
+  P1=P0;for(let k=pb;k<Math.min(all.length,pb+n);k++)P1+=all[k].cap;
+  const st=[];let c=0;for(const it of seq){st.push(c);c+=it.beats}
+  const notes=seq.map((_,i)=>i).filter(i=>seq[i].midi!=null&&st[i]>=P0-1e-9&&st[i]<P1-1e-9);
+  return {all,P0,P1,st,notes};
+}
+function click(t,strong){
+  const o=ac.createOscillator(),g=ac.createGain();
+  o.type='square';o.frequency.value=strong?1600:1000;
+  g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.12,t+.005);g.gain.exponentialRampToValueAtTime(.0001,t+.06);
+  o.connect(g).connect(ac.destination);o.start(t);o.stop(t+.08);
+  scheduled.push({o,g});
+}
+function phrase(kind){
+  if(!isSong()||!seq.length)return;
+  practice='phrase';stopAll();const tok=run;colors={};
+  const {P0,P1,st,notes}=phraseInfo();
+  $('stop').disabled=false;
+  if(!notes.length){render();say('Only rests here','Press “Next phrase”.');return}
+  const spb=60/bpm(),len=(P1-P0)*spb;
+  let t=ac.currentTime+.25;
+  const follow=t0=>{for(const i of notes){const at=t0+(st[i]-P0)*spb;timers.push(setTimeout(()=>{if(tok===run){cur=i;render()}},Math.max(0,(at-ac.currentTime)*1000)))}};
+  const playAt=t0=>{for(const i of notes)scheduled.push(voice(played(seq[i].midi),t0+(st[i]-P0)*spb,seq[i].beats*spb*.92));follow(t0)};
+  cur=notes[0];render();
+  if(kind==='listen'){
+    playAt(t);say('Listen',`${bpm()} BPM.`);
+    timers.push(setTimeout(()=>{if(tok===run){cur=notes[0];render();say('Done','Now try “Hear it, then sing it back” or “Sing along”.')}},(t+len-ac.currentTime)*1000+150));
+    return;
+  }
+  if(kind==='back'){playAt(t);t+=len+.4}
+  const beats=Math.max(2,Math.round(meta.time)),countStart=t,recStart=t+beats*spb,recEnd=recStart+len;
+  for(let k=0;k<beats;k++)click(countStart+k*spb,k===0);
+  if(kind==='along')playAt(recStart);else follow(recStart);
+  hist=[];recent=[];octK=null;const samples=[];
+  const frame=()=>{
+    if(tok!==run)return;
+    const now=ac.currentTime;
+    if(now<countStart)say('Listen…',`After this, ${beats} clicks count you in. Start singing after the last click.`);
+    else if(now<recStart)say('Count-in: '+(Math.floor((now-countStart)/spb)+1),'Start singing on the next beat.');
+    else if(now<=recEnd){
+      an.getFloatTimeDomainData(buf);
+      const f=detect(buf,ac.sampleRate),beat=P0+(now-recStart)/spb;
+      const ni=notes.find(i=>beat>=st[i]&&beat<st[i]+seq[i].beats);
+      samples.push({t:now,f});
+      if(f&&ni!==undefined){
+        recent.push(f);if(recent.length>5)recent.shift();
+        const med=[...recent].sort((x,y)=>x-y)[recent.length>>1];
+        const raw=1200*Math.log2(med/freq(seq[ni].midi));
+        if(octK===null)octK=Math.abs(raw)<900?0:Math.round(raw/1200);
+        const c=raw-1200*octK;
+        hist.push({t:performance.now(),c});if(ni===cur)updateDot(c);
+        say('Sing!',`${name(seq[ni].midi)}: ${Math.round(Math.abs(c))} cents ${c<0?'low':'high'}.`);
+      }else{recent=[];if(!f)octK=null;hist.push({t:performance.now(),c:null});updateDot(null);if(ni===undefined)say('Sing!','(rest)')}
+      hist=hist.filter(h=>performance.now()-h.t<6000);draw(performance.now());
+    }else{finish(samples,notes,st,P0,recStart,spb);return}
+    raf=requestAnimationFrame(frame);
+  };
+  raf=requestAnimationFrame(frame);
+}
+function finish(samples,notes,st,P0,recStart,spb){
+  updateDot(null);
+  const res=notes.map(i=>{
+    const a=recStart+(st[i]-P0+seq[i].beats*.2)*spb,b=recStart+(st[i]-P0+seq[i].beats*.85)*spb;
+    const w=samples.filter(s=>s.t>=a&&s.t<=b),v=w.filter(s=>s.f).map(s=>foldc(1200*Math.log2(s.f/freq(seq[i].midi)))).sort((x,y)=>x-y);
+    if(!w.length||v.length/w.length<.3)return {i,c:null,s:0};
+    const c=v[v.length>>1],e=Math.abs(c);
+    return {i,c,s:e<=25?100:e>=100?0:Math.round(100*(100-e)/75)};
+  });
+  const total=Math.round(res.reduce((a,r)=>a+r.s,0)/res.length);
+  const cOk=css('--ok'),cW=css('--warn'),cB=css('--bad');
+  colors={};for(const r of res)colors[r.i]=r.s>=80?cOk:r.s>=40?cW:cB;
+  cur=notes[0];render();
+  const ps=$('pscore');ps.replaceChildren();
+  const big=document.createElement('strong');big.textContent=total+'%';
+  const sm=document.createElement('span');sm.textContent=`${res.filter(r=>r.s===100).length} of ${res.length} notes within 25 cents, at ${bpm()} BPM.`;
+  ps.append(big,sm);
+  $('pdetail').replaceChildren(...res.map(r=>{const li=document.createElement('li');li.style.setProperty('--c',colors[r.i]);
+    li.textContent=name(seq[r.i].midi)+': '+(r.c===null?'not heard':Math.round(Math.abs(r.c))<=25?'on pitch':`${Math.round(Math.abs(r.c))} cents ${r.c<0?'low':'high'}`);return li}));
+  phraseScores.push(total);$('s-phr').textContent=phraseScores.slice(-8).map(x=>x+'%').join(', ');
+  say(`Score ${total}%`,'Try it again, or press “Next phrase”.');
+}
+function movePhrase(d){stopAll();practice='phrase';colors={};const all=measures();pb=Math.max(0,Math.min(all.length-1,pb+d*pn()));const {notes}=phraseInfo();cur=notes[0]??cur;render();say('Phrase moved','Press “Just listen” or “Hear it, then sing it back”.')}
+
+// ---------- MIDI import ----------
+function readMidi(ab){
+  const d=new DataView(ab);
+  const str=(at,n)=>{let s='';for(let k=0;k<n;k++)s+=String.fromCharCode(d.getUint8(at+k));return s};
+  if(d.byteLength<14||str(0,4)!=='MThd')throw new Error('This is not a MIDI file.');
+  const ntr=d.getUint16(10),div=d.getUint16(12);
+  if(div&0x8000)throw new Error('This MIDI file uses SMPTE timing, which this page cannot read.');
+  let p=8+d.getUint32(4),tempo=null,sig=null;const parts={};
+  for(let tr=0;tr<ntr&&p+8<=d.byteLength;tr++){
+    if(str(p,4)!=='MTrk')break;
+    let q=p+8;const end=Math.min(d.byteLength,q+d.getUint32(p+4));p=q+d.getUint32(p+4);
+    let tick=0,rs=0,tname='';const on={};
+    const vlq=()=>{let v=0,b;do{b=d.getUint8(q++);v=v*128+(b&127)}while(b&128&&q<end);return v};
+    while(q<end){
+      tick+=vlq();
+      let sb=d.getUint8(q);
+      if(sb&0x80)q++;else sb=rs;
+      if(sb===0xFF){
+        const ty=d.getUint8(q++),l=vlq();
+        if(ty===0x51&&tempo===null&&l>=3)tempo=(d.getUint8(q)<<16)|(d.getUint8(q+1)<<8)|d.getUint8(q+2);
+        if(ty===0x58&&sig===null&&l>=2)sig=[d.getUint8(q),2**d.getUint8(q+1)];
+        if(ty===0x03)tname=str(q,l);
+        q+=l;continue;
+      }
+      if(sb===0xF0||sb===0xF7){q+=vlq();continue}
+      if(!(sb&0x80))break; // corrupt data
+      rs=sb;const ty=sb&0xF0,ch=sb&15;
+      if(ty===0xC0||ty===0xD0){q+=1;continue}
+      const a=d.getUint8(q),b=d.getUint8(q+1);q+=2;
+      if((ty!==0x80&&ty!==0x90)||ch===9)continue; // channel 10 is drums
+      const part=parts[tr+'-'+ch]??=({tr,ch,name:'',notes:[]}),k=ch+'/'+a;
+      if(ty===0x90&&b>0)(on[k]??=[]).push(tick);
+      else{const s=on[k]?.shift();if(s!==undefined&&tick>s)part.notes.push({s,e:tick,m:a})}
+    }
+    for(const k in parts)if(parts[k].tr===tr)parts[k].name=tname;
+  }
+  return {div,tempo,sig,parts:Object.values(parts).filter(x=>x.notes.length)};
+}
+const ASCII=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+function partToText(part,div,barBeats){
+  const sorted=[...part.notes].sort((a,b)=>a.s-b.s||b.m-a.m),tol=div/16,mel=[];
+  for(const n of sorted){const l=mel[mel.length-1];if(l&&n.s-l.s<=tol)continue;mel.push({...n})} // top note of each chord
+  const q=div/4,barQ=Math.round(barBeats*4);
+  let pos=Math.floor(Math.round(mel[0].s/q)/barQ)*barQ;const toks=[];
+  const bar=()=>{if(pos%barQ===0&&toks.length)toks.push('|')};
+  const rest=n=>{while(n>0){const take=Math.min(n,barQ-pos%barQ);toks.push('R:'+take/4);pos+=take;n-=take;bar()}};
+  mel.forEach((n,k)=>{
+    let s=Math.max(pos,Math.round(n.s/q)),e=Math.round(n.e/q);
+    const nx=mel[k+1]?Math.round(mel[k+1].s/q):Infinity;
+    if(e>nx)e=nx;if(e<=s)e=s+1;
+    rest(s-pos);
+    toks.push(ASCII[pc(n.m)]+oc(n.m)+':'+(e-s)/4);pos=e;bar();
+  });
+  return toks.join(' ');
+}
+function applyPart(){
+  const p=mid.parts[+$('part').value],barBeats=mid.sig?mid.sig[0]*4/mid.sig[1]:4;
+  $('custom').value=partToText(p,mid.div,barBeats);
+  $('ctime').value=barBeats;$('cpick').value=0;
+  $('cuse').click();
+}
+$('midi').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{mid=readMidi(await f.arrayBuffer())}catch(err){$('cerr').textContent=err.message||'Could not read this file.';return}
+  if(!mid.parts.length){$('cerr').textContent='No notes found in this file.';return}
+  const sel=$('part');sel.replaceChildren();
+  const maxN=Math.max(...mid.parts.map(p=>p.notes.length));let best=0,bestAvg=-1;
+  mid.parts.forEach((p,k)=>{
+    const ms=p.notes.map(n=>n.m),avg=ms.reduce((a,b)=>a+b,0)/ms.length;
+    if(p.notes.length>=maxN*.1&&avg>bestAvg){bestAvg=avg;best=k}
+    const o=document.createElement('option');o.value=k;
+    o.textContent=`${p.name||'Track '+(p.tr+1)}, channel ${p.ch+1}: ${p.notes.length} notes, ${name(Math.min(...ms))} to ${name(Math.max(...ms))}`;
+    sel.append(o);
+  });
+  sel.value=best;$('partl').hidden=false;
+  if(mid.tempo){const b=Math.max(30,Math.min(160,Math.round(60e6/mid.tempo/5)*5));$('bpm').value=b;$('bpmv').textContent=b;store('bpm',b)}
+  applyPart();
+};
+$('part').onchange=applyPart;
+$('p-back').onclick=()=>begin(()=>phrase('back'));
+$('p-along').onclick=()=>begin(()=>phrase('along'));
+$('p-listen').onclick=()=>begin(()=>phrase('listen'),false);
+$('p-prev').onclick=()=>movePhrase(-1);
+$('p-next').onclick=()=>movePhrase(1);
+$('pn').onchange=()=>{colors={};if(practice==='phrase')render()};
+
+$('go').onclick=()=>begin(()=>{practice='note';colors={};if(meta.random)randomNote();else if(cur<0)return;startNote(true)});
+$('next').onclick=()=>begin(()=>{practice='note';colors={};if(meta.random){randomNote();startNote(true)}else{const n=nextIdx(cur,1);if(n>=0){cur=n;startNote(true)}}});
+$('back').onclick=()=>begin(()=>{practice='note';colors={};const n=nextIdx(cur,-1);if(n>=0){cur=n;startNote(true)}});
+$('again').onclick=()=>begin(()=>startNote(false));
+$('hint').onclick=()=>begin(async()=>{stopAll();await play(seq[cur].midi,false)},false);
+$('melody').onclick=()=>begin(playMelody,false);
+$('stop').onclick=()=>{stopAll();say('Stopped','Press “Start” to continue.');$('stop').disabled=true};
+$('cuse').onclick=()=>{store('custom',$('custom').value);store('ctime',$('ctime').value);store('cpick',$('cpick').value);$('src').value='custom';store('src','custom');setup()};
+$('src').onchange=()=>{store('src',$('src').value);if($('src').value==='custom')$('cbox').open=true;setup()};
+$('range').onchange=()=>{store('range',$('range').value);setup()};
+$('bpm').oninput=()=>{$('bpmv').textContent=$('bpm').value;store('bpm',$('bpm').value)};
+for(const r of document.querySelectorAll('[name=mode]'))r.onchange=()=>{stopAll();render()};
+
+// restore remembered settings
+for(const [k,id] of [['custom','custom'],['ctime','ctime'],['cpick','cpick'],['range','range'],['src','src'],['bpm','bpm']]){const v=load(k);if(v!==null)$(id).value=v}
+$('bpmv').textContent=$('bpm').value;
+new ResizeObserver(()=>{render();draw(performance.now())}).observe(staffEl);
+setup();
+}
+</script>
+</body>
+</html>
